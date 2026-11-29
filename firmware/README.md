@@ -160,7 +160,7 @@ Work down this list in order and record the numbers in `hardware/README.md`.
 
 [`b1/`](b1) is this firmware for the rev B stick ([hardware/b1](../hardware/b1/README.md)): a CH32L103F8U6 with an SPH0655LM4H-1 mic, on one AAA through a boost converter. The DSP in `src/` is shared unchanged, with the same 1.5 MHz mic clock and 23.4 kS/s.
 
-**Status: step 1 compiles (10.7 KB) and has not run on a board.** In so far: the spot check (double click, progress bar, two verdicts, ambient-light dimming), the low-cell lockout, Standby. Not yet: the dosimeter, its log, the tag, calibration in flash, the diagnostics build.
+**Status: step 1 runs on board 1 (2026-11-29).** First reading, quiet room, uncalibrated: `dBA=46.1 dBFS=-84.8 n=71069 pcm_peak=411 cell_min=1434 vdd_min=2993 light_us=12 duty=999 cpu=43% overruns=0`. So the capture, the DSP and the button work; the DSP takes 43 % of 24 MHz; VDD dips 27 mV during a reading. The floor is in the range of rev A's (about 48 dBA). `light_us=12` says the light sensor does not work yet: the red LED's cathode pin discharges at once. In so far: the spot check (double click, progress bar, two verdicts, ambient-light dimming), the low-cell lockout, Standby. Not yet: the dosimeter, its log, the tag, calibration in flash, the diagnostics build.
 
 ```sh
 cd firmware/b1
