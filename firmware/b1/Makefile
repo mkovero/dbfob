@@ -1,5 +1,5 @@
 # dbfob firmware for the CH32L103 (rev B stick, hardware/b1). See ../README.md.
-# First step of the port from rev A (../dbfob.c): the spot check. The dosimeter and its log are not in yet.
+# Port of rev A's firmware (../dbfob.c): the spot check and the dosimeter. The dose log is not in yet.
 #   make         - compile (the DSP is ../src/dsp.c, shared with rev A and its host tests)
 #   make flash   - flash (CELL OUT). If the board is asleep, hold its button down: it then stays awake for
 #                  up to 5 s, and the programmer can only attach in that time. After power-on it is 3 s.
@@ -9,6 +9,7 @@
 #                  measurements. Without PRINTF=debug the readings go to USART1 TX (PA9, J1 pad 6),
 #                  115200 8N1, and the board sleeps between events.
 #   make CPHA=1  - sample the mic's data on the clock's falling edge instead (bring-up comparison)
+#   make DOSE_PERIOD=10 - dosimeter sample every 10 s instead of 60 (bench)
 all : build
 
 TARGET := dbfob_b1
@@ -19,12 +20,15 @@ EXTRA_CFLAGS := -I../src
 ifeq ($(CPHA),1)
 EXTRA_CFLAGS += -DMIC_CPHA=1
 endif
+ifneq ($(DOSE_PERIOD),)
+EXTRA_CFLAGS += -DDOSE_PERIOD_S=$(DOSE_PERIOD)
+endif
 ifeq ($(PRINTF),debug)
 EXTRA_CFLAGS += -DDBFOB_DEBUG_PRINTF
 endif
 
 # Rebuild when the options change: a stamp file named after them. No `make clean` needed.
-FLAGS_STAMP := .flags-printf_$(PRINTF)-cpha_$(CPHA)
+FLAGS_STAMP := .flags-printf_$(PRINTF)-cpha_$(CPHA)-dose_$(DOSE_PERIOD)
 EXTRA_ELF_DEPENDENCIES := $(FLAGS_STAMP)
 ifneq ($(PRINT),)
 $(error PRINT=$(PRINT): the option is spelled PRINTF)

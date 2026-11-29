@@ -175,6 +175,7 @@ The `PRINTF=debug` build never enters Standby: Standby switches the debug module
 
 What had to change from rev A:
 - **Standby ends in a reset** on this chip, where the V003 carries on after the sleep instruction. `main()` runs once per wake and ends in Standby, and nothing in RAM survives. The dosimeter will need its state kept elsewhere (backup registers or the retained 2 KB of RAM) and a wake by the RTC alarm in place of the V003's auto-wakeup timer.
+- **Dosimeter (written 2026-11-29, not yet run on a board).** Its state lives in the ten backup registers and its time in the RTC, which runs from the LSI; the LSI is measured against the core clock at the start so that the RTC counts seconds. The RTC's alarm wakes Standby once per `DOSE_PERIOD_S` (60 s; `make DOSE_PERIOD=10` for the bench) through EXTI line 17, set up the way the tag's FD line was. A power-on or the reset after flashing ends a run. The dose log is not ported. To find out on board 1: whether the LSI runs on in Standby and the alarm wakes it, and what Standby draws with both on.
 - **The button** is on PA0 = WKUP, to VDD: its rising edge wakes Standby without EXTI.
 - **Battery checks read the cell** (PA7), not VDD, which the converter holds at 3.0 V. A reading is refused if the cell drops under 0.9 V or VDD under 2.8 V during it; under 0.85 V at a wake the fob only sleeps. All three are first guesses.
 - **ADC** without the RSTCAL/CAL sequence, offset from the internal calibration channel (see the B1 bring-up log).

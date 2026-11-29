@@ -66,6 +66,16 @@
 #define LONG_PRESS_MS     2000
 #define HELD_MAX_MS       5000           // a button still held after this (squeezed in a pocket): go back to Standby
 
+// ---- dosimeter -------------------------------------------------------------------------------
+#define RELEASE_QUIET_MS  300            // after letting go of a long press, before the first dose sample
+#ifndef DOSE_PERIOD_S
+#define DOSE_PERIOD_S     60             // one sample per minute (make DOSE_PERIOD=10 for the bench)
+#endif
+#define DOSE_SAMPLE_MS    1000
+#define DOSE_MAX_S        (12 * 3600UL)  // stops by itself after this
+#define DOSE_SHOW_MS      3000
+#define DOSE_BLINK_SLOW_MS 1000          // blink period at 0 % of the daily allowance, shrinking linearly to 0 at 100 %
+
 // ---- display ---------------------------------------------------------------------------------
 #define SHOW_MS           2000
 #define BLINK_MS          250
@@ -74,7 +84,7 @@
 // light sense: D3's voltage after charging in the light for LIGHT_INT_MS -> brightness.
 // BRINGUP: all three from bench readings (covered, room light, daylight).
 #define LIGHT_INT_MS      10
-// Board 1, lit desk: 352 mV under a thumb, 987 in room light, 1254 under a phone's torch. The
+// Board 1, lit desk: 352 mV under a thumb, 987 in room light, 1254 under a phone's torch.
 // In darkness it still reads 345: the pin's own leakage charges the junction in the 10 ms, so
 // the dark threshold sits above that floor.
 #define LIGHT_BRIGHT_MV   900            // above this: a lit room or daylight, full brightness
@@ -412,6 +422,232 @@ static void spot_check(void)
 	show_two(r.overload ? LED_R : band(r.dba), r.overload ? LED_R : band(r.dba - PLUG_DB * 256), duty);
 }
 
+// ---- dosimeter -------------------------------------------------------------------------------
+// Long press starts it: the fob then wakes from Standby on the RTC's alarm every DOSE_PERIOD_S
+// and samples DOSE_SAMPLE_MS with the LEDs off. Each sample stands for one period. A triple
+// click shows the dose so far, a long press stops it, and it stops by itself after DOSE_MAX_S.
+// The dose is the NIOSH one: 85 dBA for 8 h = 100 %, 3 dB exchange, so
+// dose = (T / 8 h) * 10^((LAeq - 85) / 10).
+//
+// Every wake from Standby is a reset, so nothing in RAM survives. The state lives in the ten
+// backup registers, and the time in the RTC, which runs from the LSI and counts seconds once
+// the LSI has been measured against the core clock. BRINGUP: all of this is untested on a board
+// (does the LSI run on in Standby, does the alarm wake it, what does Standby draw then).
+enum { DOSE_OFF = 0, DOSE_ON = 0xD05E, DOSE_DONE = 0xD0D0 };
+static struct {
+	uint16_t state, samples, valid;
+	uint64_t sum_ms;                                          // sum of the valid samples' mean squares
+	uint32_t stopped_s;                                       // elapsed time, once stopped
+	uint16_t next;                                            // the next sample is due at next * DOSE_PERIOD_S
+} dose;
+static uint32_t lsi_hz;                                       // printed
+
+void RTCAlarm_IRQHandler(void) __attribute__((interrupt));
+void RTCAlarm_IRQHandler(void) { EXTI->INTFR = EXTI_Line17; }   // only if the alarm comes while awake
+
+#define SPIN(cond) for (uint32_t spin_ = 0; (cond) && spin_ < 400000; spin_++)   // a wait that ends
+
+static void bkp_open(void)
+{
+	RCC->APB1PCENR |= RCC_APB1Periph_PWR | RCC_APB1Periph_BKP;
+	PWR->CTLR |= PWR_CTLR_DBP;
+}
+
+static void dose_save(void)
+{
+	BKP->DATAR1 = dose.state; BKP->DATAR2 = dose.samples; BKP->DATAR3 = dose.valid;
+	BKP->DATAR4 = (uint16_t)dose.sum_ms; BKP->DATAR5 = (uint16_t)(dose.sum_ms >> 16);
+	BKP->DATAR6 = (uint16_t)(dose.sum_ms >> 32); BKP->DATAR7 = (uint16_t)(dose.sum_ms >> 48);
+	BKP->DATAR8 = (uint16_t)dose.stopped_s; BKP->DATAR9 = (uint16_t)(dose.stopped_s >> 16);
+	BKP->DATAR10 = dose.next;
+}
+
+static void lsi_on(void)
+{
+	RCC->RSTSCKR |= RCC_LSION;
+	SPIN(!(RCC->RSTSCKR & RCC_LSIRDY));
+}
+
+static void rtc_sync(void)                                // after a reset, before the counter is read
+{
+	RTC->CTLRL &= ~RTC_CTLRL_RSF;
+	SPIN(!(RTC->CTLRL & RTC_CTLRL_RSF));
+}
+
+static uint32_t rtc_cnt(void)
+{
+	uint32_t h = RTC->CNTH, l = RTC->CNTL;
+	if (h != RTC->CNTH) { h = RTC->CNTH; l = RTC->CNTL; }
+	return h << 16 | l;
+}
+
+static void rtc_cfg(int enter)
+{
+	SPIN(!(RTC->CTLRL & RTC_CTLRL_RTOFF));
+	if (enter) RTC->CTLRL |= RTC_CTLRL_CNF;
+	else { RTC->CTLRL &= ~RTC_CTLRL_CNF; SPIN(!(RTC->CTLRL & RTC_CTLRL_RTOFF)); }
+}
+
+static void rtc_prescale(uint32_t div)                    // counter = 0, counting LSI / div
+{
+	rtc_cfg(1);
+	RTC->PSCRH = (uint16_t)((div - 1) >> 16); RTC->PSCRL = (uint16_t)(div - 1);
+	RTC->CNTH = 0; RTC->CNTL = 0;
+	rtc_cfg(0);
+}
+
+// Start the RTC from the LSI and make it count seconds. The LSI is only loosely trimmed, so it
+// is measured first: 200 counts of LSI / 40 against the core clock. 0 if it does not run.
+static int rtc_start(void)
+{
+	bkp_open();
+	RCC->BDCTLR |= RCC_BDRST;                                 // also clears the backup registers
+	RCC->BDCTLR &= ~RCC_BDRST;
+	lsi_on();
+	RCC->BDCTLR = (RCC->BDCTLR & ~RCC_RTCSEL) | RCC_RTCSEL_LSI | RCC_RTCEN;
+	rtc_sync();
+	rtc_prescale(40);
+	uint16_t c = RTC->CNTL, c0;
+	for (int i = 0; i < 3; i++) { SPIN(RTC->CNTL == c); c = RTC->CNTL; }   // let the new prescaler take
+	c0 = c;
+	uint32_t t0 = ticks();
+	SPIN((uint16_t)(RTC->CNTL - c0) < 200);
+	uint32_t cycles = ticks() - t0;
+	if ((uint16_t)(RTC->CNTL - c0) < 200 || !cycles) return 0;
+	lsi_hz = (uint32_t)((uint64_t)40 * 200 * FUNCONF_SYSTEM_CORE_CLOCK / cycles);
+	if (lsi_hz < 10000 || lsi_hz > 500000) return 0;
+	rtc_prescale(lsi_hz);
+	return 1;
+}
+
+static void rtc_stop(void)
+{
+	RCC->BDCTLR &= ~RCC_RTCEN;
+	RCC->RSTSCKR &= ~RCC_LSION;                               // no LSI current when not dosing
+}
+
+// At every start: the state from the backup registers. With the dosimeter on, the LSI has to be
+// switched on again (a reset stops it) before the RTC answers.
+static void dose_load(void)
+{
+	bkp_open();
+	dose.state = BKP->DATAR1;
+	if (dose.state != DOSE_ON && dose.state != DOSE_DONE) { dose.state = DOSE_OFF; return; }
+	dose.samples = BKP->DATAR2; dose.valid = BKP->DATAR3;
+	dose.sum_ms = (uint64_t)BKP->DATAR4 | (uint64_t)BKP->DATAR5 << 16 | (uint64_t)BKP->DATAR6 << 32 |
+	              (uint64_t)BKP->DATAR7 << 48;
+	dose.stopped_s = (uint32_t)BKP->DATAR8 | (uint32_t)BKP->DATAR9 << 16;
+	dose.next = BKP->DATAR10;
+	if (dose.state == DOSE_ON) { lsi_on(); rtc_sync(); }
+}
+
+static uint32_t dose_elapsed_s(void) { return dose.state == DOSE_ON ? rtc_cnt() : dose.stopped_s; }
+static int dose_due(void) { return dose.state == DOSE_ON && rtc_cnt() >= (uint32_t)dose.next * DOSE_PERIOD_S; }
+
+// Before every sleep with the dosimeter on: the alarm at the next sample's time, at least 2 s
+// ahead, waking Standby through EXTI line 17 (set up as the tag's FD line was in firmware/b1-fd).
+static void dose_arm(void)
+{
+	uint32_t now = rtc_cnt();
+	if ((uint32_t)dose.next * DOSE_PERIOD_S < now + 2) {
+		dose.next = (uint16_t)((now + 2) / DOSE_PERIOD_S + 1);
+		BKP->DATAR10 = dose.next;
+	}
+	uint32_t at = (uint32_t)dose.next * DOSE_PERIOD_S - 1;   // the alarm comes one count after the match
+	rtc_cfg(1);
+	RTC->ALRMH = (uint16_t)(at >> 16); RTC->ALRML = (uint16_t)at;
+	rtc_cfg(0);
+	RTC->CTLRH |= RTC_CTLRH_ALRIE;
+	SPIN(!(RTC->CTLRL & RTC_CTLRL_RTOFF));
+	RTC->CTLRL &= ~RTC_CTLRL_ALRF;
+	EXTI->RTENR |= EXTI_Line17;
+	EXTI->INTFR = EXTI_Line17;
+	EXTI->INTENR |= EXTI_Line17;
+	EXTI->EVENR |= EXTI_Line17;
+	NVIC_EnableIRQ(RTCAlarm_IRQn);
+}
+
+// Dose in dB relative to 100 %, Q8; INT32_MIN if there is nothing to show
+static int32_t dose_db_q8(void)
+{
+	if (!dose.valid) return INT32_MIN;
+	int32_t laeq = dsp_ms_dbfs_q8(dose.sum_ms / dose.valid) + CAL_DB_Q8;
+	uint32_t t = dose_elapsed_s();
+	return laeq - 85 * 256 + dsp_db10_q8(t ? t : 1) - dsp_db10_q8(8 * 3600);
+}
+
+static void dose_print(const char *what)
+{
+	printf("dose %s elapsed_s=%lu samples=%u valid=%u next=%u", what, (unsigned long)dose_elapsed_s(), dose.samples,
+	       dose.valid, dose.next);
+	print_q8("LAeq", dose.valid ? dsp_ms_dbfs_q8(dose.sum_ms / dose.valid) + CAL_DB_Q8 : INT32_MIN);
+	print_q8("dose_dB", dose_db_q8());
+	printf("\n");
+}
+
+static void dose_stop(int state)                          // no printf: also called on the HSI, with a weak cell
+{
+	dose.stopped_s = rtc_cnt();
+	dose.state = state;
+	dose_save();
+	rtc_stop();
+}
+
+static void dose_sample(void)
+{
+	reading_t r = measure("dose_sample", DOSE_SAMPLE_MS, 0, 0);
+	dose.samples++;
+	if (!r.invalid) { dose.sum_ms += r.ms; dose.valid++; }
+	dose.next++;
+	dose_save();
+	if (dose_elapsed_s() >= DOSE_MAX_S) { dose_stop(DOSE_DONE); dose_print("auto_off"); }   // kept: a click still shows it
+}
+
+static void wait_release(void);
+static void dose_start(void)
+{
+	leds_bar(4, DUTY_MIN * 4);                                // acknowledge: all on while the LSI is timed
+	int ok = rtc_start();
+	printf("dose rtc ok=%d lsi_hz=%lu\n", ok, (unsigned long)lsi_hz);
+	if (!ok) { rtc_stop(); dose.state = DOSE_OFF; show_invalid(DUTY_MAX); return; }
+	dose = (typeof(dose)){ .state = DOSE_ON };
+	dose_save();
+	for (int i = 0; i < 2; i++) { leds_bar(0, 0); Delay_Ms(150); leds_bar(4, DUTY_MIN * 4); Delay_Ms(150); }
+	leds_bar(0, 0);
+	dose_print("start");
+	// The long press is reported with the button still held: let go of it first, or the release
+	// click lands in the first sample, right at the mic (rev A read 101.5 dBA that way)
+	wait_release();
+	Delay_Ms(RELEASE_QUIET_MS);
+	dose_sample();                                            // stands for the first period
+}
+
+// Dose as a fraction of the allowance, in permille (capped at 1000), from dose_db_q8
+static uint32_t dose_permille(int32_t db_q8)
+{
+	if (db_q8 >= 0) return 1000;
+	uint32_t n = -db_q8, f = 1000 << 16;                      // permille, Q16
+	for (; n >= 10 * 256; n -= 10 * 256) f /= 10;             // whole 10 dB steps
+	for (; n >= 256; n -= 256) f = (uint64_t)f * 52057 >> 16; // whole 1 dB steps: x 10^-0.1
+	f -= (uint64_t)f * (n * 13481 >> 8) >> 16;                // the rest, linearly: < 1 % off
+	return f >> 16;
+}
+
+static void dose_show(void)
+{
+	uint32_t duty = duty_for_light(light_mv());
+	int32_t db = dose_db_q8();
+	dose_print("show");
+	if (db == INT32_MIN || dose.valid * 2 < dose.samples) { show_invalid(duty); return; }
+	// Blink period linear in the dose: 1 s at 0 %, 0.5 s at 50 %, 0.1 s at 90 %, lit at 100 %
+	uint32_t period = DOSE_BLINK_SLOW_MS - DOSE_BLINK_SLOW_MS * dose_permille(db) / 1000;
+	if (!period) { leds_bar(4, duty); Delay_Ms(DOSE_SHOW_MS); leds_bar(0, 0); return; }
+	for (uint32_t ms = 0; ms < DOSE_SHOW_MS; ms += period) {
+		leds_bar(4, duty); Delay_Ms(period / 2);
+		leds_bar(0, 0); Delay_Ms(period - period / 2);
+	}
+}
+
 // ---- button ----------------------------------------------------------------------------------
 enum { EV_NONE, EV_SINGLE, EV_DOUBLE, EV_TRIPLE, EV_LONG };
 static int pressed(void) { return funDigitalRead(PA0); }
@@ -508,9 +744,10 @@ static void standby(void)
 // build draws milliamps all the time, so it is for the bench only and says nothing about current.
 static void nap(void)
 {
+	if (dose.state == DOSE_ON) dose_arm();
 #ifdef DBFOB_DEBUG_PRINTF
-	while (pressed()) Delay_Ms(5);
-	while (!pressed()) Delay_Ms(1);
+	while (pressed() && !dose_due()) Delay_Ms(5);
+	while (!pressed() && !dose_due()) Delay_Ms(1);
 #else
 	standby();
 #endif
@@ -520,6 +757,8 @@ static void nap(void)
 // HSI: no printf and no SysTick delays, so the blink is a plain loop of ~30 ms.
 static void low_battery(void)
 {
+	dose_load();
+	if (dose.state == DOSE_ON) dose_stop(DOSE_DONE);         // a triple click still shows the dose so far
 	if (!pressed()) return;
 	leds_init();
 	led_set(LED_R, DUTY_MIN);
@@ -543,7 +782,10 @@ int main(void)
 	leds_init();
 	supply_t s = supply_mv();
 	int woke = (csr & PWR_CSR_SBF) != 0;
+	dose_load();
 	if (!woke) {
+		// Power-on, or the reset after flashing: a dosimeter run does not survive it.
+		if (dose.state != DOSE_OFF) { rtc_stop(); dose.state = DOSE_OFF; dose_save(); }
 		printf("\ndbfob rev B fw " __DATE__ " cell=%lu vdd=%lu cell_hsi=%lu csr=%lx\n", (unsigned long)s.cell,
 		       (unsigned long)s.vdd, (unsigned long)cell, (unsigned long)csr);
 		// Stay awake 3 s after power-on so a programmer can attach before the first Standby.
@@ -555,7 +797,10 @@ int main(void)
 		// `woke` set. The debug-printf build comes round here instead.
 		if (!woke) nap();
 		woke = 0;
+		if (dose_due()) dose_sample();                        // woken by the alarm
 		// Woken by the button: it reads high within a millisecond of its edge.
+		Delay_Ms(1);
+		if (!pressed()) continue;
 		Delay_Ms(DEBOUNCE_MS);
 		if (!pressed()) continue;                             // a bounce
 		int ev = button_event();
@@ -564,8 +809,15 @@ int main(void)
 		       btn_ms[4], (unsigned long)s.cell);
 		switch (ev) {
 		case EV_DOUBLE: spot_check(); break;
-		case EV_TRIPLE:
-		case EV_LONG: printf("dosimeter: not ported yet\n"); break;
+		case EV_TRIPLE: if (dose.state != DOSE_OFF) dose_show(); break;
+		case EV_LONG:
+			if (dose.state == DOSE_ON) {
+				// stop: the bar empties R -> G
+				for (int n = 4; n >= 0; n--) { leds_bar(n, DUTY_MIN * 4); Delay_Ms(250); }
+				dose_stop(DOSE_OFF);
+				dose_print("stop");
+			} else dose_start();
+			break;
 		}
 		wait_release();
 	}
