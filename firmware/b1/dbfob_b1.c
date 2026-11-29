@@ -287,6 +287,47 @@ static uint32_t light_us(void)
 	return dt / (FUNCONF_SYSTEM_CORE_CLOCK / 1000000);
 }
 
+#ifdef DBFOB_DEBUG_PRINTF
+// Why does the cathode pin discharge at once? Printed at power-on in the debug build.
+static uint32_t fall_us(void)                             // PA10 driven high, released: time until it reads low
+{
+	funPinMode(PA10, GPIO_CFGLR_OUT_2Mhz_PP);
+	funDigitalWrite(PA10, FUN_HIGH);
+	Delay_Us(20);
+	funPinMode(PA10, GPIO_CFGLR_IN_FLOAT);
+	uint32_t t0 = ticks(), dt;
+	while ((dt = ticks() - t0) < 24000000 / 5 && funDigitalRead(PA10));
+	return dt / 24;
+}
+
+static void light_diag(void)
+{
+	printf("light diag: PORT_CC1=%04x PORT_CC2=%04x GPIOB CFGLR=%08lx\n", USBPD->PORT_CC1, USBPD->PORT_CC2,
+	       (unsigned long)GPIOB->CFGLR);
+	// internal pull-up (tens of kOhm) on PA10, anode side released: low = something stronger pulls down
+	funPinMode(PA8, GPIO_CFGLR_IN_ANALOG);
+	funPinMode(PA10, GPIO_CFGLR_IN_PUPD); funDigitalWrite(PA10, FUN_HIGH);
+	Delay_Ms(2);
+	int up = funDigitalRead(PA10);
+	uint32_t f_open = fall_us();                              // anode side released
+	funPinMode(PA8, GPIO_CFGLR_OUT_2Mhz_PP); funDigitalWrite(PA8, FUN_LOW);
+	uint32_t f_low = fall_us();                               // anode side low: the light sense as used
+	funDigitalWrite(PA8, FUN_HIGH);
+	uint32_t f_high = fall_us();                              // anode side high: the LED cannot discharge the pin
+	funDigitalWrite(PA8, FUN_LOW);
+	RCC->AHBPCENR &= ~RCC_USBPD;
+	uint32_t f_noclk = fall_us();                             // as used, USB-PD block's clock off
+	RCC->AHBPCENR |= RCC_USBPD;
+	USBPD->PORT_CC2 |= CC_PD;
+	uint32_t f_pd = fall_us();                                // as used, with the 5.1 kOhm pull-down on: for comparison
+	USBPD->PORT_CC2 &= ~CC_PD;
+	printf("light diag: pull-up reads %d; fall_us anode open=%lu low=%lu high=%lu, usbpd clock off=%lu, pull-down on=%lu\n",
+	       up, (unsigned long)f_open, (unsigned long)f_low, (unsigned long)f_high, (unsigned long)f_noclk,
+	       (unsigned long)f_pd);
+	leds_pins();
+}
+#endif
+
 static uint32_t duty_for_light(uint32_t us)
 {
 	if (us <= LIGHT_BRIGHT_US) return DUTY_MAX;
@@ -521,6 +562,9 @@ int main(void)
 		// Stay awake 3 s after power-on so a programmer can attach before the first Standby.
 		for (int i = 0; i < 4; i++) { led_set(i, DUTY_SWEEP); Delay_Ms(750); }
 		led_set(LED_NONE, 0);
+#ifdef DBFOB_DEBUG_PRINTF
+		light_diag();
+#endif
 	}
 	for (;;) {
 		// Normally one pass: Standby does not return, and its wake starts main() again with
