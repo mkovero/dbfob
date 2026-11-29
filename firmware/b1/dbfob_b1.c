@@ -74,8 +74,10 @@
 // light sense: D3's voltage after charging in the light for LIGHT_INT_MS -> brightness.
 // BRINGUP: all three from bench readings (covered, room light, daylight).
 #define LIGHT_INT_MS      10
-#define LIGHT_BRIGHT_MV   300            // above this: daylight, full brightness
-#define LIGHT_DARK_MV     20             // below this: dark room, minimum brightness
+// Board 1, lit desk: 352 mV under a thumb, 987 in room light, 1254 under a phone's torch. The
+// dark end is not measured yet (a thumb lets red light through).
+#define LIGHT_BRIGHT_MV   900            // above this: a lit room or daylight, full brightness
+#define LIGHT_DARK_MV     200            // below this: dark room, minimum brightness
 #define DUTY_MIN          16             // of PWM_TOP: dim enough for a dark club. BRINGUP
 #define DUTY_SWEEP        PWM_TOP        // the power-on sweep: the LEDs only get about 0.5 mA at full duty
 #define DUTY_MAX          PWM_TOP
