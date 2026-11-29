@@ -4,7 +4,7 @@ A stick, 10.5 × 78.5 × 1.6 mm, 4 layers, with the mic at the tip and one AAA c
 
 ![top render](production/render-top.png)
 
-**Status: boards arrived 2026-11-26; board 1 passes bring-up as far as it can go without cell contacts** (see [Bring-up](#bring-up)): supply, MCU, LEDs, button, Standby, mic, and the tag read by a phone after a 22 pF trim. Open: the contacts, FD wake, ripple, boards 2–5. Ordered from JLCPCB on 2026-11-16 (commit e3a0548: 5 boards, 4 layers, 1.6 mm, ENIG, Economic PCBA on the top side, mic SPH0655LM4H-1). Redrawn as the AAA stick on 2026-11-09. The first draft (2026-11-03) was a 30 × 26 mm CR2032 board. The [NFC test board](../nfc-test/README.md) shares its antenna, outline and cell but was dropped from the order on 2026-11-12: B1 finds its own trim (see [On the bench](#on-the-bench-nfc)).
+**Status: boards arrived 2026-11-26; board 1 passes bring-up as far as it can go without cell contacts** (see [Bring-up](#bring-up)): supply, MCU, LEDs, button, Standby, mic, and the tag read by a phone after a 22 pF trim. A phone tap wakes it from Standby. Open: the contacts, ripple, boards 2–5. Ordered from JLCPCB on 2026-11-16 (commit e3a0548: 5 boards, 4 layers, 1.6 mm, ENIG, Economic PCBA on the top side, mic SPH0655LM4H-1). Redrawn as the AAA stick on 2026-11-09. The first draft (2026-11-03) was a 30 × 26 mm CR2032 board. The [NFC test board](../nfc-test/README.md) shares its antenna, outline and cell but was dropped from the order on 2026-11-12: B1 finds its own trim (see [On the bench](#on-the-bench-nfc)).
 
 ## What's on it
 
@@ -60,8 +60,8 @@ Along the stick from the tip:
 - **Firmware notes:** PA4 is also SPI1_NSS (use SSM=1, SSOE=0). Set PB2 (no pin on this package) as a pull-down input in low power. Turn I2C2 off and set SDA/SCL to analog before dropping NFC_VCC. Likewise set MIC_CLK/MIC_DATA (PA5/PA6) low or analog before PA4 drops MIC_PWR: a high clock would feed the mic's supply through its ESD diode and sink about 20 mA through R8 into PA4. PA0 (BTN) has no series resistor: never drive it as an output, or a press shorts VDD into it.
 
 **Not yet shown on the bench:**
-- Waking Standby by an EXTI event on FD (PB0). The reference manual says any EXTI event wakes Standby, but no example does it. If it doesn't work, FD wakes from Stop (about 4.5 µA) instead.
-- R3 (100 kΩ) against the tag's FD leakage (10 µA max). Measure FD current with NFC_VCC off (PB0 as an analog input, meter in series with R3 or across it); keep 100 kΩ only if it is well under 1 µA.
+- ~~Waking Standby by an EXTI event on FD (PB0).~~ **Works** (board 1, 2026-11-29, see Bring-up): no Stop fallback needed.
+- ~~R3 (100 kΩ) against the tag's FD leakage (10 µA max).~~ Standby reads the same 19.4 µA at 1.5 V with FD as an input on R3 as it did with PB0 released, so the leakage is below what the meter resolves here (about 0.1 µA on the 3.0 V rail). 100 kΩ stays.
 - The boost's ripple at the mic, and the converter's real standby draw from an AAA.
 
 ## Bring-up
@@ -89,7 +89,8 @@ Along the stick from the tip:
 - **Getting into Standby took three tries.** With the entry sequence from ch32fun's `examples_l103/standby` the board sat at 1.75 mA (0.75 mA on the 3.0 V rail, constant power over 0.9–1.7 V in) and did not wake on the button. It works with WCH's own sequence (`EVT/EXAM/PWR/Standby_Mode`): switch off the USB-PD pins' 5.1 kΩ pull-downs, which are on after reset (`USBPD->PORT_CC1/2 &= ~CC_PD`), then write PWR_CTLR once with flash low-power mode 1, CWUF and PDDS. Which of the two changes did it is not yet isolated.
 - **Measure Standby on the DMM's 10 mA range, not the 100 µA range.** On the 34461A's 100 µA range the reading was overload for 10 s on end: either the range change restarts the board and it then cannot get through its awake phase across that range's shunt, or the converter's refill bursts exceed the range. Back on the 10 mA range it read 17.6 µA again at once.
 - The button wakes it out of Standby (PA0/WKUP, no resistor): the firmware sees the wake-up and standby flags, runs its 8 s and goes back to sleep.
-- Not yet checked: VDD's ripple, the cell contacts (MY-AAA-07 to be ordered), the wake by the tag's FD pin ([`firmware/b1-fd`](../../firmware/b1-fd)).
+- **A phone's field wakes the board out of Standby** ([`firmware/b1-fd`](../../firmware/b1-fd) 0f19408): FD on PB0, EXTI line 0 on the falling edge, enabled as interrupt and event before entering Standby as above. While awake, FD follows the phone (low with the phone on the coil). After the wake FD is still low, which is how the firmware tells a phone from the button (the button sets WUF; whether a wake by FD sets it too is not recorded). Standby with FD armed: 19.4 µA at 1.5 V, no more than without. Stop mode was not needed and not tried. Note for the firmware: PA0 and PB0 share EXTI line 0, so in Stop the button could not wake the board while FD is selected; in Standby the button wakes through WKUP and there is no conflict.
+- Not yet checked: VDD's ripple, the cell contacts (MY-AAA-07 to be ordered), boards 2–5.
 
 ## On the bench: NFC
 
