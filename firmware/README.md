@@ -186,6 +186,20 @@ What had to change from rev A:
 
 Checked on board 1: both mic clock edges read the same in a quiet room (46.7 dBA default, 46.6 with `CPHA=1`), so the default stays; the DSP takes 45 % of 24 MHz with no overruns.
 
+Current of the normal build on board 1, at the cell terminals, 1.5 V (2026-11-29):
+
+| State | Current |
+|---|---|
+| Standby, between events | 19.7 µA |
+| Awake at 24 MHz, nothing else (button window, verdict in green) | 11.3 mA |
+| Measuring, LEDs at minimum | 13.6 mA |
+| Measuring, bar full at full brightness | 16.5 mA |
+| One spot check, 6.4 s awake | 78 to 83 mA·s (0.022 mAh) |
+| Single click | 0.7 s awake |
+| Long press | 2.9 s awake |
+
+A spot check costs as much as 70 minutes of Standby. Standby is 0.47 mAh a day, so the cell's shelf life decides, not the use. The 11.3 mA with the CPU only waiting is where to save, if ever: the 1 s of button timing and the 2 s of verdict run at 24 MHz for nothing.
+
 To check on the first run (all marked `BRINGUP` in `b1/dbfob_b1.c`): which clock edge to sample the mic on (`make flash CPHA=1` for the other), the DSP's CPU share at 24 MHz, the mic's start-up time through R8/C6, the light sense and its thresholds (`light_mv=` covered, in room light and under a torch), that a button held down for more than 7 s still lets the board reach Standby, and the current of a spot check.
 
 ## Not done yet
