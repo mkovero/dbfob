@@ -75,9 +75,10 @@
 // BRINGUP: all three from bench readings (covered, room light, daylight).
 #define LIGHT_INT_MS      10
 // Board 1, lit desk: 352 mV under a thumb, 987 in room light, 1254 under a phone's torch. The
-// dark end is not measured yet (a thumb lets red light through).
+// In darkness it still reads 345: the pin's own leakage charges the junction in the 10 ms, so
+// the dark threshold sits above that floor.
 #define LIGHT_BRIGHT_MV   900            // above this: a lit room or daylight, full brightness
-#define LIGHT_DARK_MV     200            // below this: dark room, minimum brightness
+#define LIGHT_DARK_MV     450            // below this: dark room, minimum brightness
 #define DUTY_MIN          16             // of PWM_TOP: dim enough for a dark club. BRINGUP
 #define DUTY_SWEEP        PWM_TOP        // the power-on sweep: the LEDs only get about 0.5 mA at full duty
 #define DUTY_MAX          PWM_TOP
@@ -85,7 +86,7 @@
 enum { LED_G, LED_Y, LED_O, LED_R, LED_NONE };
 // Each LED's duty is shifted right by this: the green one (1 kOhm) was far brighter than the rest
 // (2.2 kOhm, about 0.5 mA at full duty) in the bring-up test. BRINGUP: match them by eye.
-static const uint8_t led_shift[4] = { 3, 0, 0, 0 };
+static const uint8_t led_scale[4] = { 24, 255, 255, 255 };   // of 256; a lit LED never gets less than 1 count
 
 static volatile dsp_t dsp;
 static uint8_t pdm[128];                 // DMA ring: two halves of 64 bytes = 8 output samples each
@@ -256,12 +257,18 @@ static void leds_pins(void)
 }
 
 // The LEDs in `mask` (bit LED_G..LED_R) lit at `duty`, the rest off
+static uint32_t led_duty(int led, uint32_t duty)
+{
+	uint32_t d = (duty * (led_scale[led] + 1)) >> 8;
+	return d ? d : (duty ? 1 : 0);
+}
+
 static void leds_mask(uint32_t mask, uint32_t duty)
 {
-	TIM_CVR(TIM2, 4) = mask & (1 << LED_G) ? duty >> led_shift[LED_G] : 0;
-	TIM_CVR(TIM2, 3) = mask & (1 << LED_Y) ? duty >> led_shift[LED_Y] : 0;
-	TIM_CVR(TIM2, 2) = mask & (1 << LED_O) ? duty >> led_shift[LED_O] : 0;
-	TIM_CVR(TIM1, 1) = mask & (1 << LED_R) ? duty >> led_shift[LED_R] : 0;
+	TIM_CVR(TIM2, 4) = mask & (1 << LED_G) ? led_duty(LED_G, duty) : 0;
+	TIM_CVR(TIM2, 3) = mask & (1 << LED_Y) ? led_duty(LED_Y, duty) : 0;
+	TIM_CVR(TIM2, 2) = mask & (1 << LED_O) ? led_duty(LED_O, duty) : 0;
+	TIM_CVR(TIM1, 1) = mask & (1 << LED_R) ? led_duty(LED_R, duty) : 0;
 }
 
 static uint32_t led_bit(int which) { return which < LED_NONE ? 1u << which : 0; }
