@@ -33,3 +33,4 @@ firmware/b1/*.bin
 firmware/b1/*.hex
 firmware/b1/*.lst
 firmware/b1/*.map
+firmware/b1/.flags-*

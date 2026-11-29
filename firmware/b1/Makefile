@@ -7,7 +7,7 @@
 #                - readings as printf over the debug wires, shown through the programmer. This build
 #                  never enters Standby (it would end the monitor): bench only, not for current
 #                  measurements. Without PRINTF=debug the readings go to USART1 TX (PA9, J1 pad 6),
-#                  115200 8N1, and the board sleeps between events. `make clean` between the two.
+#                  115200 8N1, and the board sleeps between events.
 #   make CPHA=1  - sample the mic's data on the clock's falling edge instead (bring-up comparison)
 all : build
 
@@ -23,8 +23,19 @@ ifeq ($(PRINTF),debug)
 EXTRA_CFLAGS += -DDBFOB_DEBUG_PRINTF
 endif
 
+# Rebuild when the options change: a stamp file named after them. No `make clean` needed.
+FLAGS_STAMP := .flags-printf_$(PRINTF)-cpha_$(CPHA)
+EXTRA_ELF_DEPENDENCIES := $(FLAGS_STAMP)
+ifneq ($(PRINT),)
+$(error PRINT=$(PRINT): the option is spelled PRINTF)
+endif
+
 include ../ch32fun/ch32fun/ch32fun.mk
 
 build : $(TARGET).bin
+$(FLAGS_STAMP) :
+	@rm -f .flags-*
+	@touch $@
+
 flash : cv_flash
 clean : cv_clean

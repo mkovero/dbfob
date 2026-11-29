@@ -166,7 +166,7 @@ Work down this list in order and record the numbers in `hardware/README.md`.
 cd firmware/b1
 make                               # compile
 make flash                         # readings on USART1 TX (PA9, J1 pad 6), 115200 8N1
-make clean && make flash PRINTF=debug && make monitor   # readings over the debug wires
+make flash PRINTF=debug && make monitor   # readings over the debug wires
 ```
 
 To flash a sleeping board, hold its button down: it stays awake for up to 7 s. After power-on it is awake for 3 s.
@@ -183,7 +183,7 @@ What had to change from rev A:
 - **ch32fun's `TIM_TypeDef` is wrong for the CH32L103** (pinned 91032ac): WCH's header overlays `CHxCVR_TIM4` and `CHxCVR` in unions, ch32fun's lists them one after the other, so `CH1CVR`…`CH4CVR` and `BDTR` sit 4 to 16 bytes too high. Found on board 1: only the write meant for the third LED did anything, and it lit the green one. The firmware addresses these registers by offset. The DMA, SPI, RTC, BKP and USB-PD blocks compare equal to WCH's header.
 - **Calibration constant** 131 dB for 0 dBFS (the mic's −37 dBFS at 94 dB SPL), untrimmed.
 
-To check on the first run (all marked `BRINGUP` in `b1/dbfob_b1.c`): which clock edge to sample the mic on (`make clean && make flash CPHA=1` for the other), the DSP's CPU share at 24 MHz, the mic's start-up time through R8/C6, the light thresholds, that a button held down for more than 7 s still lets the board reach Standby, and the current of a spot check.
+To check on the first run (all marked `BRINGUP` in `b1/dbfob_b1.c`): which clock edge to sample the mic on (`make flash CPHA=1` for the other), the DSP's CPU share at 24 MHz, the mic's start-up time through R8/C6, the light thresholds, that a button held down for more than 7 s still lets the board reach Standby, and the current of a spot check.
 
 ## Not done yet
 
