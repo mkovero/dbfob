@@ -52,6 +52,9 @@
 #define CELL_MIN_MV       900            // lowest cell voltage during a reading; below it the reading is refused
 #define CELL_LOCKOUT_MV   850            // checked at every wake before anything else; below it the fob only sleeps
 #define VDD_MIN_MV        2800           // the converter has lost regulation: refuse the reading
+// Under this the converter cannot run at all (it stopped at 0.57 V on the bench), so an MCU that is
+// alive is fed from the programmer through J1 with no cell in: not a weak cell, no lockout.
+#define CELL_ABSENT_MV    400
 #define VREFINT_MV        1200           // BRINGUP: calibrate per board (board 1 reads the cell 0.4-0.8 % low)
 
 // ---- button ----------------------------------------------------------------------------------
@@ -71,7 +74,8 @@
 // light sense: D4 discharge time -> brightness. BRINGUP: both thresholds from bench readings.
 #define LIGHT_BRIGHT_US   2000           // faster than this: daylight, full brightness
 #define LIGHT_DARK_US     50000          // slower than this: dark room, minimum brightness
-#define DUTY_MIN          16             // of PWM_TOP: dim enough for a dark club
+#define DUTY_MIN          16             // of PWM_TOP: dim enough for a dark club. BRINGUP
+#define DUTY_SWEEP        250            // the power-on sweep: plain to see on the bench
 #define DUTY_MAX          PWM_TOP
 
 enum { LED_G, LED_Y, LED_O, LED_R, LED_NONE };
@@ -342,7 +346,7 @@ static reading_t measure(const char *tag, uint32_t measure_ms, uint32_t bar_duty
 	int32_t dbfs = dsp_level_dbfs_q8((dsp_t *)&dsp);
 	r.dba = dbfs == INT32_MIN ? INT32_MIN : dbfs + CAL_DB_Q8;
 	r.overload = dsp.pcm_peak >= OVERLOAD_PCM;
-	r.invalid = low.cell < CELL_MIN_MV || low.vdd < VDD_MIN_MV || !dsp.n || overruns;
+	r.invalid = (low.cell < CELL_MIN_MV && low.cell >= CELL_ABSENT_MV) || low.vdd < VDD_MIN_MV || !dsp.n || overruns;
 
 	printf("%s", tag);
 	print_q8("dBA", r.dba); print_q8("dBFS", dbfs);
@@ -483,18 +487,20 @@ int main(void)
 	// goes straight back to Standby, before the PLL and anything else that draws current.
 	pins_init();
 	uint32_t csr = PWR->CSR;
+	// The flags outlive a reset: clear them, or a reset after flashing looks like a wake from Standby.
+	PWR->CTLR |= PWR_CTLR_CWUF | PWR_CTLR_CSBF;
 	adc_init();
 	uint32_t cell = cell_settled_mv();
-	if (cell < CELL_LOCKOUT_MV) { low_battery(); standby(); }
+	if (cell < CELL_LOCKOUT_MV && cell >= CELL_ABSENT_MV) { low_battery(); standby(); }
 
 	SystemInit();
 	leds_init();
 	supply_t s = supply_mv();
 	if (!(csr & PWR_CSR_SBF)) {
-		printf("\ndbfob rev B fw " __DATE__ " cell=%lu vdd=%lu cell_hsi=%lu\n", (unsigned long)s.cell,
-		       (unsigned long)s.vdd, (unsigned long)cell);
+		printf("\ndbfob rev B fw " __DATE__ " cell=%lu vdd=%lu cell_hsi=%lu csr=%lx\n", (unsigned long)s.cell,
+		       (unsigned long)s.vdd, (unsigned long)cell, (unsigned long)csr);
 		// Stay awake 3 s after power-on so a programmer can attach before the first Standby.
-		for (int i = 0; i < 4; i++) { led_set(i, DUTY_MIN * 4); Delay_Ms(750); }
+		for (int i = 0; i < 4; i++) { led_set(i, DUTY_SWEEP); Delay_Ms(750); }
 		led_set(LED_NONE, 0);
 		standby();
 	}
