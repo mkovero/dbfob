@@ -177,7 +177,8 @@ What had to change from rev A:
 - **Battery checks read the cell** (PA7), not VDD, which the converter holds at 3.0 V. A reading is refused if the cell drops under 0.9 V or VDD under 2.8 V during it; under 0.85 V at a wake the fob only sleeps. All three are first guesses.
 - **ADC** without the RSTCAL/CAL sequence, offset from the internal calibration channel (see the B1 bring-up log).
 - **The USB-PD pull-downs are switched off** at every start: one of them sits on the red LED's cathode pin, which is also the light sensor.
-- **LEDs** on TIM2 CH2–4 and TIM1 CH1. The green one's duty is cut to an eighth, since it was far brighter than the others in bring-up: to be matched by eye.
+- **LEDs** on TIM2 CH2–4 and TIM1 CH1. The green one's duty is cut to a quarter, since it was far brighter than the others in bring-up: to be matched by eye. The other three get about 0.5 mA at full duty (2.2 kΩ), so anything much under full duty is hard to see in room light.
+- **ch32fun's `TIM_TypeDef` is wrong for the CH32L103** (pinned 91032ac): WCH's header overlays `CHxCVR_TIM4` and `CHxCVR` in unions, ch32fun's lists them one after the other, so `CH1CVR`…`CH4CVR` and `BDTR` sit 4 to 16 bytes too high. Found on board 1: only the write meant for the third LED did anything, and it lit the green one. The firmware addresses these registers by offset. The DMA, SPI, RTC, BKP and USB-PD blocks compare equal to WCH's header.
 - **Calibration constant** 131 dB for 0 dBFS (the mic's −37 dBFS at 94 dB SPL), untrimmed.
 
 To check on the first run (all marked `BRINGUP` in `b1/dbfob_b1.c`): which clock edge to sample the mic on (`make clean && make flash CPHA=1` for the other), the DSP's CPU share at 24 MHz, the mic's start-up time through R8/C6, the light thresholds, that a button held down for more than 7 s still lets the board reach Standby, and the current of a spot check.
