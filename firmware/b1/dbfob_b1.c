@@ -86,7 +86,9 @@
 enum { LED_G, LED_Y, LED_O, LED_R, LED_NONE };
 // Each LED's duty is shifted right by this: the green one (1 kOhm) was far brighter than the rest
 // (2.2 kOhm, about 0.5 mA at full duty) in the bring-up test. BRINGUP: match them by eye.
-static const uint8_t led_scale[4] = { 24, 255, 255, 255 };   // of 256; a lit LED never gets less than 1 count
+static const uint8_t led_scale[4] = { 24, 255, 255, 255 };   // of 256
+// Least counts for a lit LED. Green at 1 of 1000 barely showed in the dark beside the others at 16.
+static const uint8_t led_floor[4] = { 4, 1, 1, 1 };
 
 static volatile dsp_t dsp;
 static uint8_t pdm[128];                 // DMA ring: two halves of 64 bytes = 8 output samples each
@@ -260,7 +262,8 @@ static void leds_pins(void)
 static uint32_t led_duty(int led, uint32_t duty)
 {
 	uint32_t d = (duty * (led_scale[led] + 1)) >> 8;
-	return d ? d : (duty ? 1 : 0);
+	if (!duty) return 0;
+	return d < led_floor[led] ? led_floor[led] : d;
 }
 
 static void leds_mask(uint32_t mask, uint32_t duty)
