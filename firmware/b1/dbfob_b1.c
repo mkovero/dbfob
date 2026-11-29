@@ -75,13 +75,13 @@
 #define LIGHT_BRIGHT_US   2000           // faster than this: daylight, full brightness
 #define LIGHT_DARK_US     50000          // slower than this: dark room, minimum brightness
 #define DUTY_MIN          16             // of PWM_TOP: dim enough for a dark club. BRINGUP
-#define DUTY_SWEEP        250            // the power-on sweep: plain to see on the bench
+#define DUTY_SWEEP        PWM_TOP        // the power-on sweep: the LEDs only get about 0.5 mA at full duty
 #define DUTY_MAX          PWM_TOP
 
 enum { LED_G, LED_Y, LED_O, LED_R, LED_NONE };
-// Each LED's duty is shifted right by this: the green one is far brighter than the rest at the
-// same current. BRINGUP: match them by eye.
-static const uint8_t led_shift[4] = { 3, 0, 0, 0 };
+// Each LED's duty is shifted right by this: the green one (1 kOhm) was far brighter than the rest
+// (2.2 kOhm, about 0.5 mA at full duty) in the bring-up test. BRINGUP: match them by eye.
+static const uint8_t led_shift[4] = { 2, 0, 0, 0 };
 
 static volatile dsp_t dsp;
 static uint8_t pdm[128];                 // DMA ring: two halves of 64 bytes = 8 output samples each
@@ -217,6 +217,11 @@ static uint32_t cell_settled_mv(void)
 }
 
 // ---- LEDs: TIM2 CH4/3/2 + TIM1 CH1 PWM -------------------------------------------------------
+// The pinned ch32fun's TIM_TypeDef for this chip has lost the unions of WCH's header: its CHxCVR
+// and BDTR sit 4 to 16 bytes too high (CH2CVR lands on CH4CVR, the rest on nothing). So these two
+// go by offset: CH1CVR..CH4CVR at 0x34..0x40, BDTR at 0x44, as in WCH's ch32l103.h.
+#define TIM_CVR(tim, ch)  (*(volatile uint32_t *)((uint32_t)(tim) + 0x30 + 4 * (ch)))
+#define TIM_BDTR(tim)     (*(volatile uint16_t *)((uint32_t)(tim) + 0x44))
 static void leds_init(void)
 {
 	RCC->APB2PCENR |= RCC_APB2Periph_TIM1;
@@ -229,8 +234,8 @@ static void leds_init(void)
 	TIM2->CCER = TIM_CC2E | TIM_CC3E | TIM_CC4E;
 	TIM1->CHCTLR1 = TIM_OC1M_2 | TIM_OC1M_1 | TIM_OC1PE;
 	TIM1->CCER = TIM_CC1E;
-	TIM1->BDTR = TIM_MOE;
-	TIM2->CH2CVR = TIM2->CH3CVR = TIM2->CH4CVR = 0; TIM1->CH1CVR = 0;
+	TIM_BDTR(TIM1) = TIM_MOE;
+	TIM_CVR(TIM2, 2) = 0; TIM_CVR(TIM2, 3) = 0; TIM_CVR(TIM2, 4) = 0; TIM_CVR(TIM1, 1) = 0;
 	TIM1->SWEVGR = TIM_UG; TIM2->SWEVGR = TIM_UG;
 	TIM1->CTLR1 = TIM_ARPE | TIM_CEN;
 	TIM2->CTLR1 = TIM_ARPE | TIM_CEN;
@@ -249,10 +254,10 @@ static void leds_pins(void)
 // The LEDs in `mask` (bit LED_G..LED_R) lit at `duty`, the rest off
 static void leds_mask(uint32_t mask, uint32_t duty)
 {
-	TIM2->CH4CVR = mask & (1 << LED_G) ? duty >> led_shift[LED_G] : 0;
-	TIM2->CH3CVR = mask & (1 << LED_Y) ? duty >> led_shift[LED_Y] : 0;
-	TIM2->CH2CVR = mask & (1 << LED_O) ? duty >> led_shift[LED_O] : 0;
-	TIM1->CH1CVR = mask & (1 << LED_R) ? duty >> led_shift[LED_R] : 0;
+	TIM_CVR(TIM2, 4) = mask & (1 << LED_G) ? duty >> led_shift[LED_G] : 0;
+	TIM_CVR(TIM2, 3) = mask & (1 << LED_Y) ? duty >> led_shift[LED_Y] : 0;
+	TIM_CVR(TIM2, 2) = mask & (1 << LED_O) ? duty >> led_shift[LED_O] : 0;
+	TIM_CVR(TIM1, 1) = mask & (1 << LED_R) ? duty >> led_shift[LED_R] : 0;
 }
 
 static uint32_t led_bit(int which) { return which < LED_NONE ? 1u << which : 0; }
