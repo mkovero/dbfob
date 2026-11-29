@@ -4,8 +4,10 @@
 #   make flash   - flash (CELL OUT). If the board is asleep, hold its button down: it then stays awake for
 #                  up to 5 s, and the programmer can only attach in that time. After power-on it is 3 s.
 #   make flash PRINTF=debug && make monitor
-#                - readings as printf over the debug wires, shown through the programmer. Without it they
-#                  go to USART1 TX (PA9, J1 pad 6), 115200 8N1. `make clean` between the two.
+#                - readings as printf over the debug wires, shown through the programmer. This build
+#                  never enters Standby (it would end the monitor): bench only, not for current
+#                  measurements. Without PRINTF=debug the readings go to USART1 TX (PA9, J1 pad 6),
+#                  115200 8N1, and the board sleeps between events. `make clean` between the two.
 #   make CPHA=1  - sample the mic's data on the clock's falling edge instead (bring-up comparison)
 all : build
 

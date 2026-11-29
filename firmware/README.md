@@ -171,6 +171,8 @@ make clean && make flash PRINTF=debug && make monitor   # readings over the debu
 
 To flash a sleeping board, hold its button down: it stays awake for up to 7 s. After power-on it is awake for 3 s.
 
+The `PRINTF=debug` build never enters Standby: Standby switches the debug module off and the monitor would end at the first sleep. It polls the button instead, so it flashes at any time, draws milliamps all the time and is no use for current measurements. For readings from a board that really sleeps, use the normal build and a USB-UART adapter on J1 pad 6 (TX) and ground.
+
 What had to change from rev A:
 - **Standby ends in a reset** on this chip, where the V003 carries on after the sleep instruction. `main()` runs once per wake and ends in Standby, and nothing in RAM survives. The dosimeter will need its state kept elsewhere (backup registers or the retained 2 KB of RAM) and a wake by the RTC alarm in place of the V003's auto-wakeup timer.
 - **The button** is on PA0 = WKUP, to VDD: its rising edge wakes Standby without EXTI.

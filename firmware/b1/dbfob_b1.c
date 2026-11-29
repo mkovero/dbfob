@@ -475,6 +475,19 @@ static void standby(void)
 	for (;;);
 }
 
+// Between events. Normally Standby. The debug-printf build (make PRINTF=debug) stays awake and
+// polls the button instead: Standby switches the debug module off, and the monitor with it. That
+// build draws milliamps all the time, so it is for the bench only and says nothing about current.
+static void nap(void)
+{
+#ifdef DBFOB_DEBUG_PRINTF
+	while (pressed()) Delay_Ms(5);
+	while (!pressed()) Delay_Ms(1);
+#else
+	standby();
+#endif
+}
+
 // A weak cell: if the button woke the fob, answer with one short dim red blink. Still on the
 // HSI: no printf and no SysTick delays, so the blink is a plain loop of ~30 ms.
 static void low_battery(void)
@@ -501,26 +514,31 @@ int main(void)
 	SystemInit();
 	leds_init();
 	supply_t s = supply_mv();
-	if (!(csr & PWR_CSR_SBF)) {
+	int woke = (csr & PWR_CSR_SBF) != 0;
+	if (!woke) {
 		printf("\ndbfob rev B fw " __DATE__ " cell=%lu vdd=%lu cell_hsi=%lu csr=%lx\n", (unsigned long)s.cell,
 		       (unsigned long)s.vdd, (unsigned long)cell, (unsigned long)csr);
 		// Stay awake 3 s after power-on so a programmer can attach before the first Standby.
 		for (int i = 0; i < 4; i++) { led_set(i, DUTY_SWEEP); Delay_Ms(750); }
 		led_set(LED_NONE, 0);
-		standby();
 	}
-
-	// Woken by the button: it reads high within a millisecond of its edge.
-	Delay_Ms(DEBOUNCE_MS);
-	if (!pressed()) standby();                                // a bounce
-	int ev = button_event();
-	printf("button ev=%d ms=%u/%u/%u/%u/%u cell=%lu\n", ev, btn_ms[0], btn_ms[1], btn_ms[2], btn_ms[3], btn_ms[4],
-	       (unsigned long)s.cell);
-	switch (ev) {
-	case EV_DOUBLE: spot_check(); break;
-	case EV_TRIPLE:
-	case EV_LONG: printf("dosimeter: not ported yet\n"); break;
+	for (;;) {
+		// Normally one pass: Standby does not return, and its wake starts main() again with
+		// `woke` set. The debug-printf build comes round here instead.
+		if (!woke) nap();
+		woke = 0;
+		// Woken by the button: it reads high within a millisecond of its edge.
+		Delay_Ms(DEBOUNCE_MS);
+		if (!pressed()) continue;                             // a bounce
+		int ev = button_event();
+		s = supply_mv();
+		printf("button ev=%d ms=%u/%u/%u/%u/%u cell=%lu\n", ev, btn_ms[0], btn_ms[1], btn_ms[2], btn_ms[3],
+		       btn_ms[4], (unsigned long)s.cell);
+		switch (ev) {
+		case EV_DOUBLE: spot_check(); break;
+		case EV_TRIPLE:
+		case EV_LONG: printf("dosimeter: not ported yet\n"); break;
+		}
+		wait_release();
 	}
-	wait_release();
-	standby();
 }
