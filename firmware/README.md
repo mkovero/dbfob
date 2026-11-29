@@ -160,7 +160,7 @@ Work down this list in order and record the numbers in `hardware/README.md`.
 
 [`b1/`](b1) is this firmware for the rev B stick ([hardware/b1](../hardware/b1/README.md)): a CH32L103F8U6 with an SPH0655LM4H-1 mic, on one AAA through a boost converter. The DSP in `src/` is shared unchanged, with the same 1.5 MHz mic clock and 23.4 kS/s.
 
-**Status: step 1 runs on board 1 (2026-11-29).** First reading, quiet room, uncalibrated: `dBA=46.1 dBFS=-84.8 n=71069 pcm_peak=411 cell_min=1434 vdd_min=2993 light_us=12 duty=999 cpu=43% overruns=0`. So the capture, the DSP and the button work; the DSP takes 43 % of 24 MHz; VDD dips 27 mV during a reading. The floor is in the range of rev A's (about 48 dBA). `light_us=12` says the light sensor does not work yet: the red LED's cathode pin discharges at once. In so far: the spot check (double click, progress bar, two verdicts, ambient-light dimming), the low-cell lockout, Standby. Not yet: the dosimeter, its log, the tag, calibration in flash, the diagnostics build.
+**Status: step 1 runs on board 1 (2026-11-29).** First reading, quiet room, uncalibrated: `dBA=46.1 dBFS=-84.8 n=71069 pcm_peak=411 cell_min=1434 vdd_min=2993 light_us=12 duty=999 cpu=43% overruns=0`. So the capture, the DSP and the button work; the DSP takes 43 % of 24 MHz; VDD dips 27 mV during a reading. The floor is in the range of rev A's (about 48 dBA). A clap read 87.5 dBA and showed yellow steady with green blinking, as it should. `light_us=12`, the same covered and under a torch, says rev A's light sensor does not work here (see below). In so far: the spot check (double click, progress bar, two verdicts, ambient-light dimming), the low-cell lockout, Standby. Not yet: the dosimeter, its log, the tag, calibration in flash, the diagnostics build.
 
 ```sh
 cd firmware/b1
@@ -178,12 +178,13 @@ What had to change from rev A:
 - **The button** is on PA0 = WKUP, to VDD: its rising edge wakes Standby without EXTI.
 - **Battery checks read the cell** (PA7), not VDD, which the converter holds at 3.0 V. A reading is refused if the cell drops under 0.9 V or VDD under 2.8 V during it; under 0.85 V at a wake the fob only sleeps. All three are first guesses.
 - **ADC** without the RSTCAL/CAL sequence, offset from the internal calibration channel (see the B1 bring-up log).
-- **The USB-PD pull-downs are switched off** at every start: one of them sits on the red LED's cathode pin, which is also the light sensor.
+- **The USB-PD pull-downs are switched off** at every start (Standby draws 1.75 mA otherwise).
+- **Light sense through another LED.** Rev A reverse-biases D4 through its cathode pin and times the discharge. On B1 that pin is PA10, which shares its pad with the USB-PD pin PB7, and the pad leaks about a microamp even with the pull-down off: released at 3 V it reads low after 12 µs whatever the light, and with the LED's anode side open as well (board 1; with the pull-down on it is under 1 µs, with the anode held high it stays up). Photocurrent is nanoamps. So D4's cathode is just held low, and D3 (red, on PA1 = ADC channel 1) is the sensor: discharged, left open for 10 ms, then its voltage is read. Not yet run; the thresholds (20 and 300 mV) are guesses.
 - **LEDs** on TIM2 CH2–4 and TIM1 CH1. The green one's duty is cut to a quarter, since it was far brighter than the others in bring-up: to be matched by eye. The other three get about 0.5 mA at full duty (2.2 kΩ), so anything much under full duty is hard to see in room light.
 - **ch32fun's `TIM_TypeDef` is wrong for the CH32L103** (pinned 91032ac): WCH's header overlays `CHxCVR_TIM4` and `CHxCVR` in unions, ch32fun's lists them one after the other, so `CH1CVR`…`CH4CVR` and `BDTR` sit 4 to 16 bytes too high. Found on board 1: only the write meant for the third LED did anything, and it lit the green one. The firmware addresses these registers by offset. The DMA, SPI, RTC, BKP and USB-PD blocks compare equal to WCH's header.
 - **Calibration constant** 131 dB for 0 dBFS (the mic's −37 dBFS at 94 dB SPL), untrimmed.
 
-To check on the first run (all marked `BRINGUP` in `b1/dbfob_b1.c`): which clock edge to sample the mic on (`make flash CPHA=1` for the other), the DSP's CPU share at 24 MHz, the mic's start-up time through R8/C6, the light thresholds, that a button held down for more than 7 s still lets the board reach Standby, and the current of a spot check.
+To check on the first run (all marked `BRINGUP` in `b1/dbfob_b1.c`): which clock edge to sample the mic on (`make flash CPHA=1` for the other), the DSP's CPU share at 24 MHz, the mic's start-up time through R8/C6, the light sense and its thresholds (`light_mv=` covered, in room light and under a torch), that a button held down for more than 7 s still lets the board reach Standby, and the current of a spot check.
 
 ## Not done yet
 

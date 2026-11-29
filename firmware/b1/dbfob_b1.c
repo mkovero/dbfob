@@ -19,7 +19,7 @@
 //   PA6 SPI1 MISO <- MIC_DATA
 //   PA4 GPIO      -> MIC_PWR   through R8 to the mic, powered only while measuring
 //   PA3 TIM2_CH4 D1 G, PA2 TIM2_CH3 D2 Y, PA1 TIM2_CH2 D3 O, PA8 TIM1_CH1 D4 R (anodes via R)
-//   PA10          D4 cathode: low = can light; high then input = ambient light sense
+//   PA10          D4 cathode: held low (rev A's light sense through it does not work on this pad)
 //   PA0           button to VDD, WKUP
 //   PA7           the cell, through R11 (ADC channel 7)
 //   PB0 FD, PB10 SCL, PB11 SDA, PB14 NFC_VCC: the tag, not used yet
@@ -71,9 +71,11 @@
 #define BLINK_MS          250
 #define BAR_GAP_MS        200            // dark pause between the full progress bar and the verdict
 #define PWM_TOP           999            // 24 kHz PWM
-// light sense: D4 discharge time -> brightness. BRINGUP: both thresholds from bench readings.
-#define LIGHT_BRIGHT_US   2000           // faster than this: daylight, full brightness
-#define LIGHT_DARK_US     50000          // slower than this: dark room, minimum brightness
+// light sense: D3's voltage after charging in the light for LIGHT_INT_MS -> brightness.
+// BRINGUP: all three from bench readings (covered, room light, daylight).
+#define LIGHT_INT_MS      10
+#define LIGHT_BRIGHT_MV   300            // above this: daylight, full brightness
+#define LIGHT_DARK_MV     20             // below this: dark room, minimum brightness
 #define DUTY_MIN          16             // of PWM_TOP: dim enough for a dark club. BRINGUP
 #define DUTY_SWEEP        PWM_TOP        // the power-on sweep: the LEDs only get about 0.5 mA at full duty
 #define DUTY_MAX          PWM_TOP
@@ -81,7 +83,7 @@
 enum { LED_G, LED_Y, LED_O, LED_R, LED_NONE };
 // Each LED's duty is shifted right by this: the green one (1 kOhm) was far brighter than the rest
 // (2.2 kOhm, about 0.5 mA at full duty) in the bring-up test. BRINGUP: match them by eye.
-static const uint8_t led_shift[4] = { 2, 0, 0, 0 };
+static const uint8_t led_shift[4] = { 3, 0, 0, 0 };
 
 static volatile dsp_t dsp;
 static uint8_t pdm[128];                 // DMA ring: two halves of 64 bytes = 8 output samples each
@@ -270,69 +272,37 @@ static void leds_two(int steady, int blink, int blink_on, uint32_t duty)
 // Progress bar: the lowest `n` LEDs lit (0 = all off)
 static void leds_bar(int n, uint32_t duty) { leds_mask((1u << n) - 1, duty); }
 
-// ---- ambient light: D4 reverse-biased, time the photocurrent discharge ------------------------
-// PA10 shares its pad with PB7 = CC2: the USB-PD pull-down must be off (pins_init), or its
-// 5.1 kOhm discharges the junction at once.
-static uint32_t light_us(void)
+// ---- ambient light: D3 as a photodiode, read by the ADC --------------------------------------
+// Rev A reverse-biases D4 through its cathode pin and times the discharge. That cannot work here:
+// PA10 shares its pad with PB7 = CC2, and with the USB-PD pull-down off the pad still leaks about
+// a microamp (it falls in 12 us whatever the light, anode side open or low; board 1). A
+// photocurrent is nanoamps. So D4's cathode just stays low, and D3 (red, anode through R6 on
+// PA1 = ADC channel 1, cathode to ground) is used the other way round: discharged, then left
+// open, the light charges it towards its forward voltage. The voltage after LIGHT_INT_MS says
+// how bright it is.
+#define ADC_CH_LIGHT 1
+static uint32_t light_mv(void)
 {
-	funPinMode(PA8, GPIO_CFGLR_OUT_2Mhz_PP);                 // anode side (through its resistor) low
-	funDigitalWrite(PA8, FUN_LOW);
-	funDigitalWrite(PA10, FUN_HIGH);                         // cathode high: charge the junction
-	Delay_Us(20);
-	funPinMode(PA10, GPIO_CFGLR_IN_FLOAT);
-	uint32_t t0 = ticks(), limit = (LIGHT_DARK_US * 2) * (FUNCONF_SYSTEM_CORE_CLOCK / 1000000);
-	uint32_t dt;
-	while ((dt = ticks() - t0) < limit && funDigitalRead(PA10));
-	leds_pins();
-	return dt / (FUNCONF_SYSTEM_CORE_CLOCK / 1000000);
+	leds_mask(0, 0);
+	funPinMode(PA1, GPIO_CFGLR_OUT_2Mhz_PP);                 // discharge the junction
+	funDigitalWrite(PA1, FUN_LOW);
+	Delay_Us(200);
+	adc_sum(ADC_CH_CAL, 1);                                  // leave the sampling capacitor near mid-scale, not on the cell
+	funPinMode(PA1, GPIO_CFGLR_IN_ANALOG);
+	Delay_Ms(LIGHT_INT_MS);
+	int32_t off = (int32_t)adc_sum(ADC_CH_CAL, 4) - 2048 * 4;
+	int32_t ref = (int32_t)adc_sum(ADC_CH_VREF, 4) - off;
+	int32_t v = (int32_t)adc_sum(ADC_CH_LIGHT, 4) - off;
+	funPinMode(PA1, GPIO_CFGLR_OUT_2Mhz_AF_PP);              // back to the PWM
+	if (ref <= 0 || v < 0) return 0;
+	return (uint32_t)v * VREFINT_MV / (uint32_t)ref;
 }
 
-#ifdef DBFOB_DEBUG_PRINTF
-// Why does the cathode pin discharge at once? Printed at power-on in the debug build.
-static uint32_t fall_us(void)                             // PA10 driven high, released: time until it reads low
+static uint32_t duty_for_light(uint32_t mv)
 {
-	funPinMode(PA10, GPIO_CFGLR_OUT_2Mhz_PP);
-	funDigitalWrite(PA10, FUN_HIGH);
-	Delay_Us(20);
-	funPinMode(PA10, GPIO_CFGLR_IN_FLOAT);
-	uint32_t t0 = ticks(), dt;
-	while ((dt = ticks() - t0) < 24000000 / 5 && funDigitalRead(PA10));
-	return dt / 24;
-}
-
-static void light_diag(void)
-{
-	printf("light diag: PORT_CC1=%04x PORT_CC2=%04x GPIOB CFGLR=%08lx\n", USBPD->PORT_CC1, USBPD->PORT_CC2,
-	       (unsigned long)GPIOB->CFGLR);
-	// internal pull-up (tens of kOhm) on PA10, anode side released: low = something stronger pulls down
-	funPinMode(PA8, GPIO_CFGLR_IN_ANALOG);
-	funPinMode(PA10, GPIO_CFGLR_IN_PUPD); funDigitalWrite(PA10, FUN_HIGH);
-	Delay_Ms(2);
-	int up = funDigitalRead(PA10);
-	uint32_t f_open = fall_us();                              // anode side released
-	funPinMode(PA8, GPIO_CFGLR_OUT_2Mhz_PP); funDigitalWrite(PA8, FUN_LOW);
-	uint32_t f_low = fall_us();                               // anode side low: the light sense as used
-	funDigitalWrite(PA8, FUN_HIGH);
-	uint32_t f_high = fall_us();                              // anode side high: the LED cannot discharge the pin
-	funDigitalWrite(PA8, FUN_LOW);
-	RCC->AHBPCENR &= ~RCC_USBPD;
-	uint32_t f_noclk = fall_us();                             // as used, USB-PD block's clock off
-	RCC->AHBPCENR |= RCC_USBPD;
-	USBPD->PORT_CC2 |= CC_PD;
-	uint32_t f_pd = fall_us();                                // as used, with the 5.1 kOhm pull-down on: for comparison
-	USBPD->PORT_CC2 &= ~CC_PD;
-	printf("light diag: pull-up reads %d; fall_us anode open=%lu low=%lu high=%lu, usbpd clock off=%lu, pull-down on=%lu\n",
-	       up, (unsigned long)f_open, (unsigned long)f_low, (unsigned long)f_high, (unsigned long)f_noclk,
-	       (unsigned long)f_pd);
-	leds_pins();
-}
-#endif
-
-static uint32_t duty_for_light(uint32_t us)
-{
-	if (us <= LIGHT_BRIGHT_US) return DUTY_MAX;
-	if (us >= LIGHT_DARK_US) return DUTY_MIN;
-	return DUTY_MIN + (DUTY_MAX - DUTY_MIN) * (LIGHT_DARK_US - us) / (LIGHT_DARK_US - LIGHT_BRIGHT_US);
+	if (mv >= LIGHT_BRIGHT_MV) return DUTY_MAX;
+	if (mv <= LIGHT_DARK_MV) return DUTY_MIN;
+	return DUTY_MIN + (DUTY_MAX - DUTY_MIN) * (mv - LIGHT_DARK_MV) / (LIGHT_BRIGHT_MV - LIGHT_DARK_MV);
 }
 
 // ---- verdicts --------------------------------------------------------------------------------
@@ -397,7 +367,7 @@ static reading_t measure(const char *tag, uint32_t measure_ms, uint32_t bar_duty
 	printf("%s", tag);
 	print_q8("dBA", r.dba); print_q8("dBFS", dbfs);
 	printf(" n=%lu peak=%ld pcm_peak=%ld overload=%d cell_idle=%lu cell_min=%lu vdd_idle=%lu vdd_min=%lu"
-	       " light_us=%lu duty=%lu cpu=%lu%% overruns=%lu%s\n",
+	       " light_mv=%lu duty=%lu cpu=%lu%% overruns=%lu%s\n",
 	       (unsigned long)dsp.n, (long)dsp.peak, (long)dsp.pcm_peak, r.overload, (unsigned long)idle.cell,
 	       (unsigned long)low.cell, (unsigned long)idle.vdd, (unsigned long)low.vdd, (unsigned long)light,
 	       (unsigned long)bar_duty, (unsigned long)(total ? (uint64_t)isr_cycles * 100 / total : 0),
@@ -417,7 +387,7 @@ static void show_two(int bare, int plugs, uint32_t duty)
 
 static void spot_check(void)
 {
-	uint32_t light = light_us();
+	uint32_t light = light_mv();
 	uint32_t duty = duty_for_light(light);
 	reading_t r = measure("dbfob", MEASURE_MS, duty, light);
 	Delay_Ms(BAR_GAP_MS);                                     // dark gap: the verdict reads as separate
@@ -465,8 +435,8 @@ static void pins_init(void)
 {
 	RCC->APB2PCENR |= RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOB | RCC_AFIOEN;
 	RCC->APB1PCENR |= RCC_PWREN;
-	// The USB-PD pins' 5.1 kOhm pull-downs are on after every reset: off, or PA10 (same pad as
-	// PB7 = CC2) is loaded and Standby draws 1.75 mA (hardware/b1/README.md, Bring-up).
+	// The USB-PD pins' 5.1 kOhm pull-downs are on after every reset: off, or Standby draws 1.75 mA
+	// (hardware/b1/README.md, Bring-up).
 	RCC->AHBPCENR |= RCC_USBPD;
 	USBPD->PORT_CC1 &= ~CC_PD;
 	USBPD->PORT_CC2 &= ~CC_PD;
@@ -562,9 +532,6 @@ int main(void)
 		// Stay awake 3 s after power-on so a programmer can attach before the first Standby.
 		for (int i = 0; i < 4; i++) { led_set(i, DUTY_SWEEP); Delay_Ms(750); }
 		led_set(LED_NONE, 0);
-#ifdef DBFOB_DEBUG_PRINTF
-		light_diag();
-#endif
 	}
 	for (;;) {
 		// Normally one pass: Standby does not return, and its wake starts main() again with
