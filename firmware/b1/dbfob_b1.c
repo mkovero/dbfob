@@ -284,15 +284,20 @@ static void leds_bar(int n, uint32_t duty) { leds_mask((1u << n) - 1, duty); }
 static uint32_t light_mv(void)
 {
 	leds_mask(0, 0);
+	int32_t off = ((int32_t)adc_sum(ADC_CH_CAL, 4) - 2048 * 4) / 4;
+	int32_t ref = (int32_t)adc_sum(ADC_CH_VREF, 4) / 4 - off;
 	funPinMode(PA1, GPIO_CFGLR_OUT_2Mhz_PP);                 // discharge the junction
 	funDigitalWrite(PA1, FUN_LOW);
 	Delay_Us(200);
-	adc_sum(ADC_CH_CAL, 1);                                  // leave the sampling capacitor near mid-scale, not on the cell
+	// Empty the ADC's sampling capacitor too, on the grounded pin. Left at the reference's 1.2 V
+	// from the conversions above, it dumped that into the junction at the first conversion: the
+	// first version of this read 787 mV with the LED covered.
+	adc_sum(ADC_CH_LIGHT, 1);
 	funPinMode(PA1, GPIO_CFGLR_IN_ANALOG);
 	Delay_Ms(LIGHT_INT_MS);
-	int32_t off = (int32_t)adc_sum(ADC_CH_CAL, 4) - 2048 * 4;
-	int32_t ref = (int32_t)adc_sum(ADC_CH_VREF, 4) - off;
-	int32_t v = (int32_t)adc_sum(ADC_CH_LIGHT, 4) - off;
+	ADC1->CTLR2 |= ADC_SWSTART;                              // one conversion, channel still selected
+	while (!(ADC1->STATR & ADC_EOC));
+	int32_t v = (int32_t)(ADC1->RDATAR & 0xfff) - off;
 	funPinMode(PA1, GPIO_CFGLR_OUT_2Mhz_AF_PP);              // back to the PWM
 	if (ref <= 0 || v < 0) return 0;
 	return (uint32_t)v * VREFINT_MV / (uint32_t)ref;
