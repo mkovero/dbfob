@@ -28,3 +28,8 @@ firmware/b1-fd/*.bin
 firmware/b1-fd/*.hex
 firmware/b1-fd/*.lst
 firmware/b1-fd/*.map
+firmware/b1/*.elf
+firmware/b1/*.bin
+firmware/b1/*.hex
+firmware/b1/*.lst
+firmware/b1/*.map

@@ -17,7 +17,7 @@ dbfob is an open-hardware sound level indicator sized for a keyring. It exists b
 | [Hardware](hardware/README.md) | 5 assembled boards from JLCPCB, arrived 2026-10-12. Three are running, with no assembly faults so far. Standby measures 8.2 µA ([bring-up log](hardware/README.md#bring-up-log)). |
 | [Firmware](firmware/README.md) | Spot check and dosimeter both work: PDM capture, A-weighting, LAeq, dose, and a flash log of the last dosimeter run (40 % CPU, no overruns). At about 61 dBA it reads within 0.5 dB of a consumer meter. The quiet-room floor is about 48 dBA, which doesn't matter for the bands. |
 | [Case](hardware/case/README.md) | Two-shell case, in SLA and FDM builds. The FDM build is printed; a fit check with a board is due this week. |
-| [Rev B board B1](hardware/b1/README.md) | 5 assembled boards from JLCPCB, arrived 2026-11-26: a 10.5 × 78.5 mm stick with one AAA cell on the back, a boost converter, a CH32L103, a new mic and an NFC tag. Board 1 passes every block tested so far ([bring-up](hardware/b1/README.md#bring-up)): it runs and starts from 0.57 V, Standby is 19 µA at 1.5 V, the button wakes it, the mic hears, and a phone reads the tag from a couple of centimetres once the antenna is trimmed (22 pF). It has only bring-up test firmware, the metering firmware is not ported yet. A phone tap also wakes it from Standby. Not done: the cell contacts (it has run from a bench supply only), supply ripple, boards 2–5, a case. |
+| [Rev B board B1](hardware/b1/README.md) | 5 assembled boards from JLCPCB, arrived 2026-11-26: a 10.5 × 78.5 mm stick with one AAA cell on the back, a boost converter, a CH32L103, a new mic and an NFC tag. Board 1 passes every block tested so far ([bring-up](hardware/b1/README.md#bring-up)): it runs and starts from 0.57 V, Standby is 19 µA at 1.5 V, the button wakes it, the mic hears, and a phone reads the tag from a couple of centimetres once the antenna is trimmed (22 pF). The metering firmware's port has started ([firmware/b1](firmware/README.md#rev-b-b1-port): the spot check compiles, not yet run). A phone tap also wakes it from Standby. Not done: the cell contacts (it has run from a bench supply only), supply ripple, boards 2–5, a case. |
 
 Next steps: confirm a full 12 h dosimeter night, then calibrate at 85–105 dBA against a reference meter. On rev B: fit the cell contacts, finish the bring-up and port the firmware. See [Next](#next).
 
@@ -118,6 +118,7 @@ hardware/case/   FreeCAD case script, STEP/STL for printing, board geometry it i
 hardware/b1/     rev B board (AAA stick, CH32L103, NFC tag): KiCad project, JLC outputs, bring-up log
 firmware/        CH32V003 firmware on ch32fun: PDM capture, A-weighting, LAeq, LEDs, standby, dosimeter and its
                  flash log (tools/dose_log.py decodes it); host tests
+firmware/b1/     rev B firmware for the CH32L103: the port of the above, spot check so far
 firmware/b1-*/   rev B bring-up tests for the CH32L103: b1-test (LEDs, button, supply, tag, mic),
                  b1-standby (sleep current), b1-fd (wake by a phone's field)
 docs/            part selection, hardware audit, log readout ideas

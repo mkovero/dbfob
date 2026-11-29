@@ -156,6 +156,32 @@ Work down this list in order and record the numbers in `hardware/README.md`.
 7. **Light sense.** Record `light_us` in the dark, in room light and in daylight, then set `LIGHT_BRIGHT_US` and `LIGHT_DARK_US`. Check that the dark-room brightness (`DUTY_MIN`) is visible without lighting up the room.
 8. **Standby current.** With the cell's path through a µA meter and the programmer disconnected, compare against the datasheet's 7.6 µA.
 
+## Rev B (B1) port
+
+[`b1/`](b1) is this firmware for the rev B stick ([hardware/b1](../hardware/b1/README.md)): a CH32L103F8U6 with an SPH0655LM4H-1 mic, on one AAA through a boost converter. The DSP in `src/` is shared unchanged, with the same 1.5 MHz mic clock and 23.4 kS/s.
+
+**Status: step 1 compiles (10.7 KB) and has not run on a board.** In so far: the spot check (double click, progress bar, two verdicts, ambient-light dimming), the low-cell lockout, Standby. Not yet: the dosimeter, its log, the tag, calibration in flash, the diagnostics build.
+
+```sh
+cd firmware/b1
+make                               # compile
+make flash                         # readings on USART1 TX (PA9, J1 pad 6), 115200 8N1
+make clean && make flash PRINTF=debug && make monitor   # readings over the debug wires
+```
+
+To flash a sleeping board, hold its button down: it stays awake for up to 7 s. After power-on it is awake for 3 s.
+
+What had to change from rev A:
+- **Standby ends in a reset** on this chip, where the V003 carries on after the sleep instruction. `main()` runs once per wake and ends in Standby, and nothing in RAM survives. The dosimeter will need its state kept elsewhere (backup registers or the retained 2 KB of RAM) and a wake by the RTC alarm in place of the V003's auto-wakeup timer.
+- **The button** is on PA0 = WKUP, to VDD: its rising edge wakes Standby without EXTI.
+- **Battery checks read the cell** (PA7), not VDD, which the converter holds at 3.0 V. A reading is refused if the cell drops under 0.9 V or VDD under 2.8 V during it; under 0.85 V at a wake the fob only sleeps. All three are first guesses.
+- **ADC** without the RSTCAL/CAL sequence, offset from the internal calibration channel (see the B1 bring-up log).
+- **The USB-PD pull-downs are switched off** at every start: one of them sits on the red LED's cathode pin, which is also the light sensor.
+- **LEDs** on TIM2 CH2–4 and TIM1 CH1. The green one's duty is cut to an eighth, since it was far brighter than the others in bring-up: to be matched by eye.
+- **Calibration constant** 131 dB for 0 dBFS (the mic's −37 dBFS at 94 dB SPL), untrimmed.
+
+To check on the first run (all marked `BRINGUP` in `b1/dbfob_b1.c`): which clock edge to sample the mic on (`make clean && make flash CPHA=1` for the other), the DSP's CPU share at 24 MHz, the mic's start-up time through R8/C6, the light thresholds, that a button held down for more than 7 s still lets the board reach Standby, and the current of a spot check.
+
 ## Not done yet
 
 - Storing calibration constants in flash, instead of setting them at compile time.

@@ -1,0 +1,28 @@
+# dbfob firmware for the CH32L103 (rev B stick, hardware/b1). See ../README.md.
+# First step of the port from rev A (../dbfob.c): the spot check. The dosimeter and its log are not in yet.
+#   make         - compile (the DSP is ../src/dsp.c, shared with rev A and its host tests)
+#   make flash   - flash (CELL OUT). If the board is asleep, hold its button down: it then stays awake for
+#                  up to 5 s, and the programmer can only attach in that time. After power-on it is 3 s.
+#   make flash PRINTF=debug && make monitor
+#                - readings as printf over the debug wires, shown through the programmer. Without it they
+#                  go to USART1 TX (PA9, J1 pad 6), 115200 8N1. `make clean` between the two.
+#   make CPHA=1  - sample the mic's data on the clock's falling edge instead (bring-up comparison)
+all : build
+
+TARGET := dbfob_b1
+TARGET_MCU := CH32L103
+TARGET_MCU_PACKAGE := CH32L103F8U6
+ADDITIONAL_C_FILES := ../src/dsp.c
+EXTRA_CFLAGS := -I../src
+ifeq ($(CPHA),1)
+EXTRA_CFLAGS += -DMIC_CPHA=1
+endif
+ifeq ($(PRINTF),debug)
+EXTRA_CFLAGS += -DDBFOB_DEBUG_PRINTF
+endif
+
+include ../ch32fun/ch32fun/ch32fun.mk
+
+build : $(TARGET).bin
+flash : cv_flash
+clean : cv_clean
