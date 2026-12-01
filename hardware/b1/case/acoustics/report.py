@@ -7,8 +7,8 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CASES = {'down': 'port down, as drawn', 'down-thin': 'port down, 2 mm tongue', 'forward-open': 'forward funnel, open',
-         'forward-f800': 'forward, felt 800 Pa s/m', 'forward-f1600': 'forward, felt 1600 Pa s/m'}
+CASES = {'forward-f1600': 'forward, felt 1600 Pa s/m', 'forward-f800': 'forward, felt 800 Pa s/m', 'forward-f400': 'forward, felt 400 Pa s/m',
+         'forward-open': 'forward, open', 'down': 'port down (git 7085b69)', 'down-thin': 'port down, 2 mm tongue'}
 FS = 23437.5            # the firmware's sample rate after the CIC
 
 
@@ -46,10 +46,10 @@ if __name__ == '__main__':
         for name, g in [(d, db[:, i]) for i, d in enumerate(dirs)] + [('mean of the six', mean)]:
             row = ''.join(f'{np.interp(np.log(m), np.log(f), g):6.1f}' if m <= f[-1] else '      ' for m in marks)
             print(f'{label[:24]:24s} {name[:11]:11s}' + row + f'  {pink_error(f, g):+5.1f}')
-        if case == 'down':
+        if case == 'forward-f1600':
             for i, d in enumerate(dirs): axs[0].semilogx(f, db[:, i], label='onto the ' + d, marker='.', ms=3)
-        if case != 'forward-f800': axs[1].semilogx(f, mean, label=label, marker='.', ms=3)
-    for ax, t in zip(axs, ('port down, as drawn: the wave arrives onto the ...', 'mean of the six directions')):
+        if case not in ('forward-f800', 'forward-f400'): axs[1].semilogx(f, mean, label=label, marker='.', ms=3)
+    for ax, t in zip(axs, ('as drawn, with a plug of 1600 Pa s/m: the wave arrives onto the ...', 'mean of the six directions')):
         ax.axvline(FS / 2, color='gray', lw=0.6, ls=':'); ax.grid(which='both', lw=0.2)
         ax.set_title(t, fontsize=9); ax.set_xlabel('Hz'); ax.set_xlim(500, 30e3); ax.legend(fontsize=8)
     axs[0].set_ylabel('pressure at the sound hole over free field, dB')

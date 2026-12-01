@@ -67,6 +67,6 @@ view('exploded', CASEP + ['Board', 'Parts', 'Cell', 'Contacts'], (-0.45, -0.6, -
 YCc = ns['YC']
 ALL = ['Front', 'Back', 'Door', 'Board', 'Parts', 'Cell', 'Contacts']
 section('section-long', 'y', YCc, ALL, (-4, 86), (-14.5, 6), (14, 3.6))
-section('section-port', 'y', YCc, ALL, (-4, 22), (-14, 5.5), (10, 7.6))
+section('section-port', 'y', YCc, ALL, (-3.5, 12), (-3, 5.5), (9, 5))
 section('section-cell', 'x', 50.0, ALL, (-3.5, 14), (-14.5, 6), (5, 6))
 print('previews written')
