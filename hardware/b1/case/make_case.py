@@ -25,9 +25,8 @@ HW = 7.5                    # outer half width: 15 mm across
 TOP = 1.2                   # front face thickness
 Z_CEIL = BT + 1.9           # inside of the front: 0.4 over SW1 (1.5), the tallest part
 Z_TOP = Z_CEIL + TOP        # outer front face
-PLATE = 1.6                 # the tip's back plate: the mic port goes through it
-CHAMFER = 0.6               # front face edge (it lies on the print bed: a chamfer, not a round)
-ROUND = 0.8                 # back edge of the tip
+SHOULDER = 1.76             # front face edge: it lies on the print bed, so it leaves the bed at 45 degrees ...
+SHOULDER_R = 5.0            # ... and rounds into the side wall above that
 
 # the cell: its axis is where the MY-AAA-07 contact's dimple is, 5.65 mm off the board
 AX_Z = -5.65
@@ -35,23 +34,26 @@ R_BAY = 5.6                 # cell (10.5 max) + 0.35 all round
 CELL_X = GEOM['cell_center_x']
 XB0, XB1 = 24.5, 76.1       # the bay's end walls: over-travel stops just behind the contacts' plates
 SLOT_HW = 4.45              # the bay opens onto the board this wide; outside it, ledges hold the board's edges
-X_MIN, TIP_R = -2.45, 4.0   # tip end and its corner radius
-XN, AN = 23.0, 7.0          # nose of the barrel: half an ellipsoid, this long, towards the tip
-XT, AT = 78.9, 5.0          # tail: the same, shorter
+# the two ends are alike: half an ellipse in plan, half an ellipsoid about the cell's axis behind the board
+XN, XT, A_END = 1.8, 79.6, 5.0
+X_MIN = XN - A_END
 
-# mic port: straight through the back plate, under the board's 0.6 mm sound hole
+# mic port: a horn from the board's 0.6 mm sound hole forward through the nose. Square on its
+# corner in section, so it prints without support; it dives away from the board so that from the
+# board's end on it runs in the back shell alone and crosses no seam.
 MIC = next(tuple(h['at']) for h in GEOM['holes'] if h['ref'] == 'MK1')
-THROAT_D, THROAT_L = 1.5, 0.4      # then a 45 degree cone to the outside
-PORT_OUT_D = THROAT_D + 2 * (PLATE - THROAT_L)
+HORN_X0 = MIC[0] + 0.6      # closed end, just behind the sound hole
+HORN_Z0, HORN_H0 = -0.2, 1.1           # axis and half diagonal there: 1.8 mm open onto the board
+HORN_DIVE, HORN_FLARE = 0.55, 0.28     # per mm towards the tip: the axis sinks, the half diagonal grows
 
-# front shell to back shell: a toe at the tip, one screw at the tail, short lips at the sides
-X_SEAM = -CL                # the front shell's tip wall rises past the back plate from here outwards
-TOE_HW, TOE_L, TOE_T, TOE_CL = 3.0, 1.0, 0.8, 0.15
+# front shell to back shell: one screw at the tail, lips at the sides; the lips at the tip are
+# tall and snap, to hold the back shell down on the board around the port
 SCREW = (80.8, YC)          # M2 x 6 button head (ISO 7380), thread-forming, from the front
-SCREW_CLEAR, SCREW_HEAD, SCREW_HEAD_D = 2.4, 4.2, 2.4
+SCREW_CLEAR, SCREW_HEAD, SCREW_HEAD_D = 2.4, 4.0, 2.4
 SCREW_PILOT, SCREW_DEPTH = 1.8, 4.6
 LIP_IN, LIP_W, LIP_H, LIP_CL = 0.35, 0.8, 0.8, 0.15
-LIPS = [(3.0, 21.0), (77.0, 78.4)]     # x spans; the bay's rails leave no room for one between
+SNAP_H, SNAP_Z, SNAP_R = 3.6, -3.0, 0.3     # a bead on the inner face, 0.15 mm into a groove
+LIPS = [(2.5, 10.0, SNAP_H), (10.0, 21.0, LIP_H), (77.0, 78.4, LIP_H)]     # x0, x1, height; the bay's rails leave no room between
 
 # keyring: a cross hole through the tail, countersunk so a split ring turns in it
 RING_X, RING_Z, RING_D, RING_CSK_D, RING_CSK_L = 80.0, -8.8, 3.6, 8.0, 2.2
@@ -120,12 +122,8 @@ def edges_at_z(shape, z):
 
 
 def outline(z0, z1):
-    """The case's outline seen from the front, as a prism: round corners at the tip, half an
-    ellipse at the tail."""
-    b = box(X_MIN, YC - HW, z0, XT, YC + HW, z1)
-    tip = [e for e in b.Edges if abs(e.Vertexes[0].Point.x - X_MIN) < 1e-6 and abs(e.Vertexes[-1].Point.x - X_MIN) < 1e-6
-           and abs(e.Vertexes[0].Point.z - e.Vertexes[-1].Point.z) > 1e-6]
-    return b.makeFillet(TIP_R, tip).fuse(ecyl(XT, AT, z0, z1)).removeSplitter()
+    """The case's outline seen from the front, as a prism: half an ellipse at each end."""
+    return box(XN, YC - HW, z0, XT, YC + HW, z1).fuse(ecyl(XN, A_END, z0, z1)).fuse(ecyl(XT, A_END, z0, z1)).removeSplitter()
 
 
 def pocket(z0, z1):
@@ -158,36 +156,39 @@ def cell_model():
 # ---- outer form ---------------------------------------------------------------------------
 def front_outer():
     s = outline(0, Z_TOP)
-    return s.makeChamfer(CHAMFER, edges_at_z(s, Z_TOP))
-
-
-def blade():
-    """The thin tip's back half, full outline, rounded on the back."""
-    s = outline(-PLATE, 0)
-    return s.makeFillet(ROUND, edges_at_z(s, -PLATE))
+    s = s.makeChamfer(SHOULDER, edges_at_z(s, Z_TOP))
+    return s.makeFillet(SHOULDER_R, edges_at_z(s, Z_TOP - SHOULDER))
 
 
 def barrel():
-    """Everything behind the board from the nose to the tail: straight sides down to the cell's
-    axis, round below it."""
-    upper = box(XN, YC - HW, AX_Z, XT, YC + HW, 0).fuse(ecyl(XN, AN, AX_Z, 0)).fuse(ecyl(XT, AT, AX_Z, 0))
-    lower = xcyl(XN, XT, HW).fuse(ellipsoid(XN, AN)).fuse(ellipsoid(XT, AT))
-    lower = lower.common(box(XN - AN - 1, YC - HW - 1, AX_Z - HW - 1, XT + AT + 1, YC + HW + 1, AX_Z))
+    """Everything behind the board, end to end: straight sides down to the cell's axis, round
+    below it."""
+    upper = outline(AX_Z, 0)
+    lower = xcyl(XN, XT, HW).fuse(ellipsoid(XN, A_END)).fuse(ellipsoid(XT, A_END))
+    lower = lower.common(box(X_MIN - 1, YC - HW - 1, AX_Z - HW - 1, XT + A_END + 1, YC + HW + 1, AX_Z))
     return upper.fuse(lower).removeSplitter()
 
 
+def horn():
+    """The mic port, as the solid to cut from the back shell."""
+    def square(x):
+        dx = HORN_X0 - x
+        z, h = HORN_Z0 - HORN_DIVE * dx, HORN_H0 + HORN_FLARE * dx
+        pts = [V(x, YC - h, z), V(x, YC, z + h), V(x, YC + h, z), V(x, YC, z - h)]
+        return Part.makePolygon(pts + [pts[0]])
+    return Part.makeLoft([square(HORN_X0), square(X_MIN - 1.5)], True, True)
+
+
 # ---- parts ----------------------------------------------------------------------------------
-def toe():
-    """Wedge on the back plate's tip edge, under the roof of the front shell's tip wall."""
-    x0, x1 = X_SEAM - TOE_L, X_SEAM + DOOR_END_CL
-    pts = [V(x1, YC - TOE_HW, 0), V(x0, YC - TOE_HW, 0), V(x0, YC - TOE_HW, -TOE_T / 2), V(x1, YC - TOE_HW, -TOE_T)]
-    return Part.Face(Part.makePolygon(pts + [pts[0]])).extrude(V(0, 2 * TOE_HW, 0))
-
-
-def lips(grow, h):
+def lips(grow):
+    """The front shell's lips (grow = 0) or the back shell's grooves for them."""
+    y0 = CL + LIP_IN + YC
     s = None
-    for x0, x1 in LIPS:
-        b = ybox(x0 - grow, x1 + grow, YC + CL + LIP_IN - grow, YC + CL + LIP_IN + LIP_W + grow, -h, 0)
+    for x0, x1, h in LIPS:
+        b = ybox(x0 - grow, x1 + grow, y0 - grow, y0 + LIP_W + grow, -h - grow, 0.01 if grow else 0)
+        if h == SNAP_H:
+            for sgn in (-1, 1):
+                b = b.fuse(xcyl(x0 + 0.5, x1 - 0.5, SNAP_R, YC + sgn * (y0 - grow), SNAP_Z))
         s = b if s is None else s.fuse(b)
     return s
 
@@ -211,16 +212,12 @@ def bay():
 
 
 def back_shell():
-    s = blade().common(box(X_SEAM + DOOR_END_CL, -50, -50, 200, 50, 50)).fuse(barrel())
-    s = s.cut(bay())
+    s = barrel().cut(bay())
     if KEY:
         fins = ybox(KEY_X, KEY_X + KEY_T, KEY_HW, R_BAY + 0.1, AX_Z, 0)
         s = s.fuse(fins.cut(xcyl(KEY_X - 1, KEY_X + KEY_T + 1, R_BAY).cut(box(0, -50, AX_Z, 200, 50, 50))))
-    s = s.fuse(toe())
-    s = s.cut(lips(LIP_CL, LIP_H + LIP_CL))                                    # grooves for the front's lips
-    # mic port: throat at the board, opening out
-    s = s.cut(cyl(MIC[0], MIC[1], THROAT_D, -THROAT_L - 0.01, 0.01))
-    s = s.cut(Part.makeCone(PORT_OUT_D / 2 + 0.01, THROAT_D / 2, PLATE - THROAT_L + 0.01, V(MIC[0], MIC[1], -PLATE - 0.01)))
+    s = s.cut(lips(LIP_CL))                                                    # grooves for the front's lips
+    s = s.cut(horn())
     s = s.cut(ring_hole())
     s = s.cut(cyl(SCREW[0], SCREW[1], SCREW_PILOT, -SCREW_DEPTH, 0.01))
     # thumbnail scoop at the door's tail end
@@ -240,9 +237,6 @@ def door():
 
 def front_shell():
     s = front_outer()
-    cap = blade().common(box(-50, -50, -50, X_SEAM, 50, 50))                  # tip wall, up past the back plate
-    cap = cap.cut(box(X_SEAM - TOE_L - 0.2, YC - TOE_HW - 0.2, -TOE_T - TOE_CL, X_SEAM + 1, YC + TOE_HW + 0.2, 0.01))
-    s = s.fuse(cap)
     s = s.cut(pocket(-0.01, Z_CEIL))
     # ribs along the board's edges, cut back around the parts
     ribs = pocket(BT, Z_CEIL).cut(box(RIB, RIB, BT - 1, BL - RIB, BW - RIB, Z_CEIL + 1))
@@ -250,7 +244,7 @@ def front_shell():
         x0, y0, x1, y1 = p['bbox']
         ribs = ribs.cut(box(x0 - RIB_CL, y0 - RIB_CL, BT - 1, x1 + RIB_CL, y1 + RIB_CL, BT + p['height'] + RIB_CL))
     s = s.fuse(ribs)
-    s = s.fuse(lips(0, LIP_H))
+    s = s.fuse(lips(0))
     # LED block and windows
     xs = [PARTS[r]['center'][0] for r in LEDS]
     ly = PARTS[LEDS[0]]['center'][1]
@@ -280,7 +274,7 @@ def as_printed(doc):
     for name, axis, angle in (('Front', V(1, 0, 0), 180), ('Back', V(1, 0, 0), 180), ('Door', V(0, 1, 0), 90)):
         shp = doc.getObject(name).Shape.copy()
         if axis: shp.rotate(V(0, 0, 0), axis, angle)
-        bb = shp.BoundBox
+        bb = shp.optimalBoundingBox(False, False)         # BoundBox can be loose after a cut
         shp.translate(V(-bb.XMin, -bb.YMin, -bb.ZMin))
         out[name] = shp
     return out
@@ -320,14 +314,23 @@ def export(doc, out_dir):
 
 
 def port_report():
-    """Acoustic mass (length over area) of the case's port against the board's own sound hole."""
-    hole_d, r0, r1 = next(h['d'] for h in GEOM['holes'] if h['ref'] == 'MK1'), THROAT_D / 2, PORT_OUT_D / 2
-    board = BT / (math.pi * hole_d ** 2 / 4)
-    case = THROAT_L / (math.pi * r0 ** 2) + (PLATE - THROAT_L) / (math.pi * r0 * r1)
-    return {'board_hole_l_over_a_per_mm': round(board, 2), 'case_port_l_over_a_per_mm': round(case, 2),
-            'case_adds_percent': round(100 * case / board, 1),
-            'resonance_shift_percent': round(100 * ((1 + case / board) ** -0.5 - 1), 1),
-            'path_board_plus_case_mm': round(BT + PLATE, 2)}
+    """The horn's size, and an estimate of its first resonance: a cone closed at the throat and
+    open at the mouth resonates where tan(kL) = -k r1, r1 the throat's distance from the apex."""
+    run = HORN_X0 - X_MIN
+    slant = math.hypot(1, HORN_DIVE)
+    length = run * slant
+    h1 = HORN_H0 + HORN_FLARE * run
+    r1 = HORN_H0 / (HORN_FLARE / slant)
+    l_eff = length + 0.6 * math.sqrt(2 * h1 * h1 / math.pi)          # end correction at the mouth
+    lo, hi = math.pi / 2 + 1e-6, math.pi                              # tan(th) + th r1/L = 0, by bisection
+    for _ in range(60):
+        th = (lo + hi) / 2
+        lo, hi = (th, hi) if math.tan(th) + th * r1 / l_eff < 0 else (lo, th)
+    return {'horn_length_mm': round(length, 2), 'throat_area_mm2': round(2 * HORN_H0 ** 2, 2),
+            'mouth_area_mm2': round(2 * h1 * h1, 1), 'mouth_diagonal_mm': round(2 * h1, 2),
+            'open_on_board_at_hole_mm': round(2 * (HORN_H0 + HORN_Z0 - (HORN_DIVE - HORN_FLARE) * (HORN_X0 - MIC[0])), 2),
+            'skin_over_horn_at_board_end_mm': round(-(HORN_Z0 + HORN_H0 - (HORN_DIVE - HORN_FLARE) * HORN_X0), 2),
+            'first_resonance_khz_estimate': round(th * 343 / (2 * math.pi * l_eff), 1)}
 
 
 def build(doc_name='b1_case'):
