@@ -36,7 +36,7 @@ def pink_error(freqs, gain_db):
 
 if __name__ == '__main__':
     fig, axs = plt.subplots(1, 2, figsize=(13, 4.6), dpi=130, sharey=True)
-    marks = (1e3, 2e3, 4e3, 6.3e3, 8e3, 10e3, 12.5e3, 16e3, 20e3, 25e3)
+    marks = (1e3, 2e3, 4e3, 6.3e3, 8e3, 10e3, 12.5e3, 16e3, 20e3, 25e3, 31.5e3, 40e3, 50e3)
     print(f"{'':36s}" + ''.join(f'{m/1e3:6.1f}' for m in marks) + '  pink A')
     for case, label in CASES.items():
         f, pb, zh, dirs = load(case)
@@ -51,7 +51,7 @@ if __name__ == '__main__':
         if case not in ('forward-f800', 'forward-f400'): axs[1].semilogx(f, mean, label=label, marker='.', ms=3)
     for ax, t in zip(axs, ('as drawn, with a plug of 1600 Pa s/m: the wave arrives onto the ...', 'mean of the six directions')):
         ax.axvline(FS / 2, color='gray', lw=0.6, ls=':'); ax.grid(which='both', lw=0.2)
-        ax.set_title(t, fontsize=9); ax.set_xlabel('Hz'); ax.set_xlim(500, 30e3); ax.legend(fontsize=8)
+        ax.set_title(t, fontsize=9); ax.set_xlabel('Hz'); ax.set_xlim(500, 55e3); ax.legend(fontsize=8)
     axs[0].set_ylabel('pressure at the sound hole over free field, dB')
     fig.suptitle('B1 case, mic port: 3D model (rigid walls; the mic and its hole not included)', fontsize=10)
     fig.savefig(os.path.join(HERE, 'response.png'), bbox_inches='tight')

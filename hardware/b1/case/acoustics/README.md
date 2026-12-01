@@ -42,6 +42,24 @@ Neither is flat without help. A mic in a body 15 mm wide is not, above 4 kHz, wh
 
 "Pink, A" is what the A-weighted level of pink noise reads too high in the firmware's band (to 11.7 kHz). The six directions all lie in the stick's mirror plane, so their mean is not a true diffuse-field value. `python report.py` prints every row from `results/`.
 
+## Above 25 kHz
+
+The forward port, 28 to 50 kHz, for the ultrasound hunter:
+
+| dB over free field | 28 k | 31.5 k | 35.5 k | 40 k | 45 k | 50 k |
+|---|---|---|---|---|---|---|
+| **open:** onto the nose | 18.4 | 13.0 | 15.6 | 15.2 | 20.1 | 10.4 |
+| onto the nose/back | 17.2 | 14.3 | 18.7 | 13.8 | 15.9 | 10.2 |
+| onto the back | 11.0 | 9.2 | 14.0 | 6.4 | 7.4 | 3.7 |
+| onto the front | 3.4 | −11.0 | 10.6 | 5.8 | 6.4 | 3.0 |
+| onto the tail | 4.8 | −1.2 | −7.6 | −23.8 | −4.5 | −4.8 |
+| **felt 1600 Pa·s/m:** onto the nose | 7.2 | 7.7 | 6.5 | 4.1 | 2.3 | 1.7 |
+| onto the tail | −8.6 | −11.6 | −22.7 | −26.5 | −38.3 | −29.0 |
+
+- Open, the port keeps **+10 to +20 dB on the nose up to 50 kHz**, and the tail is 15 to 40 dB below the nose: it points. The gain is ragged, because the mouth (9 mm) is wider than the wavelength (8.6 mm at 40 kHz) and the port has modes across it.
+- With the plug the gain is gone by 45 kHz: the plug comes out for the hunter.
+- Trust this band less than the rest: the ball of air is three wavelengths across at 50 kHz, single frequencies stand for a ragged curve, and deep nulls move with small changes. The mic's own response up here is not in it either.
+
 ## The plug
 
 - The mouth is 9 mm wide and 7.5 mm high, 0.8 mm wider than the funnel's end at each side and 1.4 mm deeper below (flush on top): the step is the felt's seat. The plug: felt 2 mm thick, cut to the mouth's shape (`felt_plug_mm` in the build report), pushed in to the step. No glue.
