@@ -58,7 +58,11 @@ LIPS = [(2.5, 10.0, SNAP_H), (10.0, 21.0, LIP_H), (77.0, 78.4, LIP_H)]     # x0,
 # keyring: a cross hole through the tail, countersunk so a split ring turns in it
 RING_X, RING_Z, RING_D, RING_CSK_D, RING_CSK_L = 80.0, -8.8, 3.6, 8.0, 2.2
 
-# cell door: half a tube that snaps over the bay's rails
+# cell door: half a tube over the bay's rails. A toe at its tail end goes under the tail, a screw
+# (the same M2 x 6) through a thick tab at its nose end holds it; the beads only stop it rattling
+TAB_X0, TAB_R = 19.0, 4.2   # the tab runs from here to the bay, and is this far from the cell's axis inside
+DSCREW_X, DSCREW_CB, DSCREW_DEPTH = 21.6, 1.6, 5.2     # counterbore depth in the tab, pilot depth in the nose
+TOE_R0, TOE_CL = 7.0, 0.15  # the toe: a 45 degree cone from this radius down to the bay's
 LAP_Z = -3.2                # the rails are thinned from here to their top, the door's skirts lap over them
 RAIL_HW = 6.6               # outer face of the thinned rail
 SKIRT_CL = 0.1
@@ -205,9 +209,14 @@ def bay():
     s = box(XB0, YC - HW - 1, AX_Z - HW - 1, XB1, YC + HW + 1, AX_Z)          # the door's half
     s = s.fuse(xcyl(XB0, XB1, R_BAY))                                          # the cell's cradle
     s = s.fuse(box(XB0, YC - SLOT_HW, AX_Z, XB1, YC + SLOT_HW, 0.01))          # open onto the board
-    s = s.fuse(ybox(XB0, XB1, RAIL_HW, HW + 1, AX_Z - 0.01, LAP_Z))            # room for the door's skirts
+    s = s.fuse(ybox(TAB_X0, XB1, RAIL_HW, HW + 1, AX_Z - 0.01, LAP_Z))         # room for the door's skirts, the tab's too
     for sgn in (-1, 1):                                                        # groove for the bead
         s = s.fuse(xcyl(XB0, XB1, BEAD_R, YC + sgn * RAIL_HW, BEAD_Z))
+    below = box(0, -50, -50, 200, 50, AX_Z)
+    s = s.fuse(below.common(box(TAB_X0, -50, -50, XB0 + 1, 50, 50)).cut(xcyl(TAB_X0 - 1, XB0 + 2, TAB_R)))   # the door's tab
+    s = s.fuse(cyl(DSCREW_X, YC, SCREW_PILOT, AX_Z - TAB_R - 0.01, AX_Z - TAB_R + DSCREW_DEPTH))
+    pocket = Part.makeCone(TOE_R0, R_BAY + 0.3, TOE_R0 - R_BAY - 0.3, V(XB1 - 0.01, YC, AX_Z), V(1, 0, 0))    # for the toe
+    s = s.fuse(pocket.cut(xcyl(XB1 - 1, XB1 + 3, R_BAY - TOE_CL)).common(below))
     return s
 
 
@@ -220,18 +229,23 @@ def back_shell():
     s = s.cut(horn())
     s = s.cut(ring_hole())
     s = s.cut(cyl(SCREW[0], SCREW[1], SCREW_PILOT, -SCREW_DEPTH, 0.01))
-    # thumbnail scoop at the door's tail end
-    s = s.cut(Part.makeSphere(4.0, V(XB1 + 2.3, YC, AX_Z - HW - 3.0)))
     return s.removeSplitter()
 
 
 def door():
     x0, x1 = XB0 + DOOR_END_CL, XB1 - DOOR_END_CL
     s = xcyl(x0, x1, HW).cut(xcyl(x0 - 1, x1 + 1, R_BAY)).common(box(x0, -50, -50, x1, 50, AX_Z))
-    s = s.fuse(ybox(x0, x1, RAIL_HW + SKIRT_CL, HW, AX_Z, LAP_Z - SKIRT_CL))
+    s = s.fuse(ybox(TAB_X0 + DOOR_END_CL, x1, RAIL_HW + SKIRT_CL, HW, AX_Z, LAP_Z - SKIRT_CL))
     for sgn in (-1, 1):
         bead = xcyl(x0, x1, BEAD_R, YC + sgn * (RAIL_HW + SKIRT_CL), BEAD_Z)
         s = s.fuse(bead.common(box(x0, YC - HW, -50, x1, YC + HW, 50)))
+    below = box(0, -50, -50, 200, 50, AX_Z)
+    xt = TAB_X0 + DOOR_END_CL
+    s = s.fuse(xcyl(xt, x0 + 0.01, HW).cut(xcyl(xt - 1, x0 + 1, TAB_R + TOE_CL)).common(below))
+    s = s.cut(cyl(DSCREW_X, YC, SCREW_CLEAR, AX_Z - HW - 1, AX_Z))
+    s = s.cut(cyl(DSCREW_X, YC, SCREW_HEAD + 0.2, AX_Z - HW - 1, AX_Z - HW + DSCREW_CB))
+    toe = Part.makeCone(TOE_R0 - TOE_CL, R_BAY + 0.3, TOE_R0 - TOE_CL - R_BAY - 0.3, V(x1 - 0.01, YC, AX_Z), V(1, 0, 0))
+    s = s.fuse(toe.cut(xcyl(x1 - 1, x1 + 3, R_BAY)).common(below))
     return s.removeSplitter()
 
 
@@ -269,9 +283,9 @@ def front_shell():
 
 # ---- build, check, export ------------------------------------------------------------------
 def as_printed(doc):
-    """Each part as it lies on the bed: front face down, back shell board side down, door on end."""
+    """Each part as it lies on the bed: front face down, back shell board side down, door on its tab end."""
     out = {}
-    for name, axis, angle in (('Front', V(1, 0, 0), 180), ('Back', V(1, 0, 0), 180), ('Door', V(0, 1, 0), 90)):
+    for name, axis, angle in (('Front', V(1, 0, 0), 180), ('Back', V(1, 0, 0), 180), ('Door', V(0, 1, 0), -90)):
         shp = doc.getObject(name).Shape.copy()
         if axis: shp.rotate(V(0, 0, 0), axis, angle)
         bb = shp.optimalBoundingBox(False, False)         # BoundBox can be loose after a cut

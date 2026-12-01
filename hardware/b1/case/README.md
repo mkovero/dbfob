@@ -1,6 +1,6 @@
 # dbfob case, B1
 
-A case for the [B1 stick](../README.md) in three printed parts: a **front shell**, a **back shell** and a **cell door**. One round stick, the same section from end to end and the same rounded cap at both ends: a flat front with the LED bar and the button, a round back that holds the AAA cell. The mic looks **forward, out of the nose**, through a short horn. One M2 screw; the cell changes without tools.
+A case for the [B1 stick](../README.md) in three printed parts: a **front shell**, a **back shell** and a **cell door**. One round stick, the same section from end to end and the same rounded cap at both ends: a flat front with the LED bar and the button, a round back that holds the AAA cell. The mic looks **forward, out of the nose**, through a short horn. Two M2 screws, one for the case and one for the cell door, so a drop can't throw the cell out.
 
 ![front](preview-front.png)
 ![back](preview-back.png)
@@ -22,13 +22,13 @@ Coordinates: x along the stick from the mic tip, y across it, z = 0 at the board
 | Tallest part on the front | SW1, 1.5 mm; 1.9 mm of room, 1.2 mm front face | datasheets |
 | Cell | AAA, 10.5 × 44.5 mm max, axis 5.65 mm behind the board (the contact's dimple), 0.35 mm of room all round | MY-AAA-07 drawing |
 | Walls | 1.95 mm sides, 1.9 mm door, 1.2 mm front face | |
-| Plastic | 11.8 cm³ as a solid (front 2.8, back 6.7, door 2.2): about 15 g in PETG, less with infill in the nose | report |
+| Plastic | 11.7 cm³ as a solid (front 2.8, back 6.3, door 2.5): about 15 g in PETG, less with infill in the nose | report |
 
 ## The parts
 
 - **Front shell** holds the board, parts down, in a pocket: 0.6 mm ribs along the board's edges carry it, cut back wherever a part comes near the edge. Its face leaves the print bed at 45° and rounds into the side walls (a 1.8 mm shoulder), so it prints face down and still has no hard edge.
 - **Back shell** lies on the board's back face and holds it down: the nose with the mic's horn, the two rails of the cell bay, and the tail with the screw's thread and the keyring hole. Below the cell's axis it is round, and each end is half an ellipsoid.
-- **Cell door** is half a tube. Its two skirts lap over the thinned tops of the rails, and a bead along each skirt snaps 0.2 mm into a groove.
+- **Cell door** is half a tube. A toe at its tail end goes under the tail, and a second M2 × 6 screw through a thick tab at its nose end holds it down. Its two skirts lap over the thinned tops of the rails; a bead along each skirt sits 0.2 mm in a groove and only stops the door rattling.
 
 ![exploded](preview-exploded.png)
 
@@ -62,7 +62,7 @@ A shorter horn would move the resonance up, but the length is set by the board: 
 - **Keyring.** A Ø3.6 cross hole through the tail, 2.4 mm of plastic below it, with a countersink at each end so a split ring turns in it. The board's own ring hole (H1) is not used.
 - **LEDs.** One block under the front face with a 1.1 × 1.6 mm window per LED, 0.65 mm webs between them; it stops 0.2 mm above the LEDs so they don't light each other's windows.
 - **Button.** A tongue 5 × 10 mm cut free on three sides (0.8 mm slot), hinged towards the tail, 0.8 mm thick, with a Ø2.5 nub 0.2 mm above SW1's plunger and a Ø4 dimple outside. Hinge strain at full travel about 0.4 % (3·t·d / 2L², L = 8.6 mm, d = 0.25 mm).
-- **Thumbnail scoop** in the tail, at the door's end, to lift the door.
+- **Door: toe and screw.** In a drop the cell is the hammer (11.5 g at some hundred g is tens of newtons on the door), so the door is held by shape and by a screw, not by a snap. The toe is a 45° cone, 1.1 mm long, under 0.5 mm and more of the tail's skin all round the lower half. The tab at the other end is 3.15 mm thick (1.55 mm under the screw's head), runs 5.5 mm into the nose, and takes the screw from the back at x 21.6: Ø4.2 × 1.6 mm counterbore, head flush, Ø1.8 pilot 5.2 mm deep in the nose.
 - **NFC.** The coil sits 3.1 mm under the front face: tap with the front of the tip. The back of the tip is 13 mm of plastic now.
 
 ## Printing
@@ -73,13 +73,13 @@ PETG, 0.2 mm layers, 0.4 mm nozzle, no supports, elephant's foot compensation on
 |---|---|---|
 | `b1-case-front.stl` | front face down | LED windows, button slot and the 45° start of the shoulder are on the first layers |
 | `b1-case-back.stl` | board side down | the port's seal face and the cradle are on the first layer: use the smooth sheet, and a clean one |
-| `b1-case-door.stl` | standing on one end, 51 mm tall | add a 5 mm brim; printed this way the snap bends along the layers, not across them |
+| `b1-case-door.stl` | standing on its tab end, 58 mm tall | add a 5 mm brim; the toe is on top, and the layers lie across the screw's pull as rings |
 
 What the printer has to bridge (from the report's `overhangs`, nothing else looks down at more than 45°):
 
 - Front: the counterbore's ceiling (Ø4.0), the dimple (Ø4, 2 layers).
 - Back: the lip grooves (1.1 mm wide; the snap ones are 3.75 mm deep), the top of the keyring hole (Ø3.6) and of the screw pilot, the bead grooves (0.3 mm).
-- Door: nothing.
+- Door: the top of the screw hole and of its counterbore (Ø2.4, Ø4.2), which lie sideways.
 
 The horn's walls all stand at 45°. Its closed end and the wedge over it thin out to nothing where the horn dives under the board's face; the slicer drops what is thinner than a line, which only makes the opening onto the board a little longer.
 
@@ -87,13 +87,13 @@ The horn's walls all stand at 45°. Its closed end and the wedge over it thin ou
 
 1. Solder the two contacts, + towards the tail. Lay the board in the front shell, parts down.
 2. Lay the back shell on, over the contacts. Press the tip together until the lips snap, and fit the screw. Don't overtighten into plastic. To open: screw out, then lever the seam apart at the tip with a fingernail.
-3. Cell in, − end first against its spring, + towards the tail. Snap the door on.
+3. Cell in, − end first against its spring, + towards the tail. Door: toe into the tail first, swing the tab end down, fit its screw.
 
 ## Open until the first print
 
 - **The contacts.** Their plate positions are scaled from the drawing (about ±0.4 mm), and none are on hand yet. Check with real ones: the stop walls (`XB0`, `XB1`), the key fins (`KEY_X`; set `KEY = False` to drop them), and that the plates clear the door.
 - **Cells.** A 44.5 mm cell with a button shorter than 1.2 mm rests on the key fins and pushes the − contact up to 0.4 mm further. Try a few brands, alkaline and L92.
-- **The door's snap** (0.2 mm per side): too loose or too stiff is one number, `BEAD_R` or `RAIL_HW`.
+- **The door:** whether the toe goes in at an angle (`TOE_R0`, `TOE_CL`), and how hard the beads snap (`BEAD_R`, `RAIL_HW`; they can go).
 - **The Tag-Connect plug** through the 8.9 mm bay opening, and its legs under the front shell (2.3 mm of room over the board there).
 - **Board thickness.** The pocket is 1.6 mm deep. A thicker board leaves a gap at the seam, a thinner one sits loose and the port's seal is lost: measure the boards and set `t` in `board_geometry.json`.
 - **The snap lips** (0.15 mm): whether they hold the tip closed, and whether they survive opening a few times. One number each: `SNAP_R`, `SNAP_H`.
