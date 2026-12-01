@@ -34,21 +34,18 @@ R_BAY = 5.6                 # cell (10.5 max) + 0.35 all round
 CELL_X = GEOM['cell_center_x']
 XB0, XB1 = 24.5, 76.1       # the bay's end walls: over-travel stops just behind the contacts' plates
 SLOT_HW = 4.45              # the bay opens onto the board this wide; outside it, ledges hold the board's edges
-# the two ends are alike: half an ellipse in plan, half an ellipsoid about the cell's axis behind the board
+# the ends: half an ellipse in plan. The tail is half an ellipsoid about the cell's axis behind the board
 XN, XT, A_END = 1.8, 79.6, 5.0
 X_MIN = XN - A_END
+# the nose behind the board: a flat tongue, then a slope up to the cell's bump, which starts where the door does
+TIP_T, TIP_R = 5.0, 2.0     # the tongue's thickness (the snap lips' grooves are 3.75 deep) and its back edge's radius
+SLOPE_X0, SLOPE_X1, SLOPE_EASE = 8.5, 19.0, 2.5    # the slope, and the length of the curve at each of its ends
 
-# mic port: a funnel from the board's 0.6 mm sound hole forward through the nose (acoustics/README.md
-# has the why of its shape). In section a house upside down: a flat top towards the board, upright
-# sides, a 45 degree V below, so it prints without support. Its top sinks away from the board, so
-# from the board's end on it runs in the back shell alone and crosses no seam.
+# mic port: straight out of the back, under the board's 0.6 mm sound hole. A short throat, then a
+# dish through the tongue, its wall 50 degrees off the board; the slope starts at the dish's rim
+# (acoustics/README.md has its response, and why the port is not forward).
 MIC = next(tuple(h['at']) for h in GEOM['holes'] if h['ref'] == 'MK1')
-HORN_X0 = MIC[0] + 0.6      # closed end, just behind the sound hole
-HORN_THROAT = (1.8, 0.4, 1.0)          # width, top z, height of the upright sides; open onto the board where the top is above 0
-HORN_X1 = 0.2                          # the funnel ends here, at the board's end ...
-HORN_END = (7.4, -0.55, 2.4)
-HORN_SEAT = (9.0, -0.55, 3.0)          # ... in a straight mouth with a step all round: the seat of the felt plug
-FELT_T = 2.0                           # the plug's thickness (acoustics/: about 400 to 800 Pa s/m)
+THROAT_D, THROAT_L, DISH_DEG = 1.6, 0.4, 50.0
 
 # front shell to back shell: one screw at the tail, lips at the sides; the lips at the tip are
 # tall and snap, to hold the back shell down on the board around the port
@@ -168,46 +165,68 @@ def front_outer():
     return s.makeFillet(SHOULDER_R, edges_at_z(s, Z_TOP - SHOULDER))
 
 
-def barrel():
-    """Everything behind the board, end to end: straight sides down to the cell's axis, round
-    below it."""
-    upper = outline(AX_Z, 0)
-    lower = xcyl(XN, XT, HW).fuse(ellipsoid(XN, A_END)).fuse(ellipsoid(XT, A_END))
-    lower = lower.common(box(X_MIN - 1, YC - HW - 1, AX_Z - HW - 1, XT + A_END + 1, YC + HW + 1, AX_Z))
-    return upper.fuse(lower).removeSplitter()
+def slope_depth(x):
+    """How far the back stands behind the board on the centreline at x: straight, with a curve at each end."""
+    full = HW - AX_Z
+    t, e = (x - SLOPE_X0) / (SLOPE_X1 - SLOPE_X0), SLOPE_EASE / (SLOPE_X1 - SLOPE_X0)
+    if t <= 0: return TIP_T
+    if t >= 1: return full
+    k = 1 / (1 - e)                                   # the straight part's slope
+    u = k * t * t / (2 * e) if t < e else 1 - k * (1 - t) ** 2 / (2 * e) if t > 1 - e else k * (t - e / 2)
+    return TIP_T + (full - TIP_T) * u
 
 
-def horn_section(x):
-    """Width, top z and side height of the port at x."""
-    if x < HORN_X1: return HORN_SEAT
-    t = (HORN_X0 - x) / (HORN_X0 - HORN_X1)
-    return tuple(a + (b - a) * t for a, b in zip(HORN_THROAT, HORN_END))
+def back_section(x, n=60):
+    """The back's section at x as a wire: upright sides, round corners, flat between. The corners
+    grow with the depth, from the tongue's edge radius to the barrel's half circle."""
+    d = slope_depth(x)
+    r = TIP_R + (HW - TIP_R) * (d - TIP_T) / (HW - AX_Z - TIP_T)
+    pts = [(-HW, -(d - r))] + [(-HW + r - r * math.cos(a), -(d - r) - r * math.sin(a)) for a in (math.pi / 2 * i / 24 for i in range(1, 25))]
+    pts += [(-p[0], p[1]) for p in reversed(pts)]
+    # the same number of points on every section, evenly along it: one smooth surface through them all
+    seg = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])]
+    out, i, acc = [pts[0]], 0, 0.0
+    for j in range(1, n):
+        want = sum(seg) * j / n
+        while acc + seg[i] < want: acc += seg[i]; i += 1
+        f = (want - acc) / seg[i]
+        out.append((pts[i][0] + f * (pts[i + 1][0] - pts[i][0]), pts[i][1] + f * (pts[i + 1][1] - pts[i][1])))
+    out.append(pts[-1])
+    P = lambda y, z: V(x, YC + y, z)
+    c = Part.BSplineCurve(); c.interpolate([P(y, z) for y, z in out])
+    return Part.Wire([Part.makeLine(P(-HW, 0), P(*out[0])), c.toShape(), Part.makeLine(P(*out[-1]), P(HW, 0)), Part.makeLine(P(HW, 0), P(-HW, 0))])
 
 
-def house(x, sec):
-    w, zt, sh = sec
-    pts = [V(x, YC - w / 2, zt), V(x, YC + w / 2, zt), V(x, YC + w / 2, zt - sh), V(x, YC, zt - sh - w / 2), V(x, YC - w / 2, zt - sh)]
-    return Part.makePolygon(pts + [pts[0]])
+def back_outer():
+    """Everything behind the board, end to end: the tongue under the mic, the slope, then the
+    barrel (straight sides down to the cell's axis, round below it) and the tail's round end."""
+    tongue = box(XN, YC - HW, -TIP_T, SLOPE_X0, YC + HW, 0).fuse(ecyl(XN, A_END, -TIP_T, 0)).removeSplitter()
+    tongue = tongue.makeFillet(TIP_R, [e for e in edges_at_z(tongue, -TIP_T) if any(v.Point.x < SLOPE_X0 - 1e-6 for v in e.Vertexes)])
+    n = int(round((SLOPE_X1 - SLOPE_X0) / 0.5))
+    slope = Part.makeLoft([back_section(SLOPE_X0 + (SLOPE_X1 - SLOPE_X0) * i / n) for i in range(n + 1)], True, False)
+    upper = box(SLOPE_X1, YC - HW, AX_Z, XT, YC + HW, 0).fuse(ecyl(XT, A_END, AX_Z, 0))
+    lower = xcyl(SLOPE_X1, XT, HW).fuse(ellipsoid(XT, A_END))
+    lower = lower.common(box(0, YC - HW - 1, AX_Z - HW - 1, XT + A_END + 1, YC + HW + 1, AX_Z))
+    # the slope's ends are splines laid on arcs, a few microns off them: fuse with that much slack, or slivers stay
+    return upper.fuse(lower).fuse([tongue, slope], 0.01).removeSplitter()
 
 
-def horn():
-    """The mic port, as the solid to cut from the back shell: funnel, then the straight mouth."""
-    funnel = Part.makeLoft([house(HORN_X0, HORN_THROAT), house(HORN_X1, HORN_END)], True, True)
-    mouth = Part.Face(house(HORN_X1 + 0.01, HORN_SEAT)).extrude(V(X_MIN - 1 - HORN_X1, 0, 0))
-    return funnel.fuse(mouth)
-
-
-def felt():
-    """The plug: cut it from felt this shape. Returned as a solid in its place."""
-    return Part.Face(house(HORN_X1, HORN_SEAT)).extrude(V(-FELT_T, 0, 0))
+def port():
+    """The mic port, as the solid to cut from the back shell: the throat and the dish."""
+    h = HW - AX_Z + 2
+    dish = Part.makeCone(THROAT_D / 2 + h / math.tan(math.radians(DISH_DEG)), THROAT_D / 2, h, V(MIC[0], MIC[1], -THROAT_L - h))
+    return dish.fuse(cyl(MIC[0], MIC[1], THROAT_D, -THROAT_L - 0.01, 0.01))
 
 
 def acoustic_body():
-    """The case as the sound sees it: the outer form with the funnel, nothing else. For acoustics/."""
-    return barrel().cut(horn()).fuse(front_outer()).removeSplitter()
+    """The case as the sound sees it: the outer form with the port, nothing else. For acoustics/."""
+    return back_outer().cut(port()).fuse(front_outer()).removeSplitter()
 
 
-def acoustic_air(radius, centre=(2.0, YC, -4.2)):
+ACOUSTIC_CENTRE = (4.0, YC, -2.0)
+
+
+def acoustic_air(radius, centre=ACOUSTIC_CENTRE):
     """Half a ball of air around the nose, on one side of the stick's mirror plane, less the case."""
     ball = Part.makeSphere(radius, V(*centre), V(0, 1, 0)).common(box(-200, YC, -200, 200, 200, 200))   # poles off the mirror plane
     return ball.cut(acoustic_body())
@@ -251,12 +270,12 @@ def bay():
 
 
 def back_shell():
-    s = barrel().cut(bay())
+    s = back_outer().cut(bay())
     if KEY:
         fins = ybox(KEY_X, KEY_X + KEY_T, KEY_HW, R_BAY + 0.1, AX_Z, 0)
         s = s.fuse(fins.cut(xcyl(KEY_X - 1, KEY_X + KEY_T + 1, R_BAY).cut(box(0, -50, AX_Z, 200, 50, 50))))
     s = s.cut(lips(LIP_CL))                                                    # grooves for the front's lips
-    s = s.cut(horn())
+    s = s.cut(port())
     s = s.cut(ring_hole())
     s = s.cut(cyl(SCREW[0], SCREW[1], SCREW_PILOT, -SCREW_DEPTH, 0.01))
     return s.removeSplitter()
@@ -359,16 +378,14 @@ def export(doc, out_dir):
 
 def port_report():
     """The port's numbers. Its response is not a formula: see acoustics/."""
-    w0, zt0, s0 = HORN_THROAT
-    slope = (HORN_END[1] - zt0) / (HORN_X0 - HORN_X1)
-    area = lambda sec: sec[0] * sec[2] + sec[0] ** 2 / 4
-    w, zt, sh = HORN_SEAT
-    return {'open_on_board_mm': [round(HORN_X0 + zt0 / slope, 2), round(HORN_X0, 2)],
-            'open_width_at_hole_mm': round(horn_section(MIC[0])[0], 2),
-            'skin_over_port_at_board_end_mm': round(-HORN_SEAT[1], 2),
-            'funnel_area_mm2': [round(area((w0, 0, s0 - zt0)), 1), round(area(HORN_END), 1)],
-            'mouth_area_mm2': round(area(HORN_SEAT), 1),
-            'felt_plug_mm': {'width': w, 'upright': sh, 'height': round(sh + w / 2, 2), 'thickness': FELT_T}}
+    k = 1 / math.tan(math.radians(DISH_DEG))
+    dish_r = THROAT_D / 2 + (TIP_T - THROAT_L) * k
+    y_groove = CL + LIP_IN - LIP_CL                    # the snap grooves' inner face, from the board's edge
+    return {'throat_mm': [THROAT_D, THROAT_L], 'dish_d_on_the_tongue_mm': round(2 * dish_r, 2),
+            'hole_may_sit_off_by_mm': round((THROAT_D - 0.6) / 2, 2),
+            'dish_to_snap_groove_mm': round((YC + y_groove - THROAT_D / 2 - (SNAP_H + LIP_CL - THROAT_L) * k) * math.sin(math.radians(DISH_DEG)), 2),
+            'slope_starts_behind_dish_rim_mm': round(SLOPE_X0 - MIC[0] - dish_r, 2),
+            'slope_deg': round(math.degrees(math.atan((HW - AX_Z - TIP_T) / (SLOPE_X1 - SLOPE_X0 - SLOPE_EASE))), 1)}
 
 
 def build(doc_name='b1_case'):

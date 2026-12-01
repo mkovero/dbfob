@@ -15,21 +15,33 @@ COL = {'Front': (0.93, 0.55, 0.15), 'Back': (0.25, 0.27, 0.32), 'Door': (0.36, 0
        'Parts': (0.75, 0.75, 0.75), 'Cell': (0.85, 0.75, 0.25), 'Contacts': (0.8, 0.8, 0.9)}
 
 
-def view(name, objs, direction, offsets=None, size=(11, 4.5), turn=True):
-    """Hidden-line drawing of the objects, seen from `direction`."""
-    import TechDraw
-    shapes = []
+def view(name, objs, direction, offsets=None, size=(11, 4.5), up=1):
+    """Shaded picture of the objects, seen from `direction` (towards the eye). Triangles, painted
+    far to near; TechDraw's hidden-line projection loses the slope's free-form surface."""
+    import numpy as np, MeshPart
+    from matplotlib.collections import PolyCollection
+    d = np.array(direction, float); d /= np.linalg.norm(d)
+    r = np.cross([0, 0, up], d); r /= np.linalg.norm(r)
+    u = np.cross(d, r)
+    light = np.array([-0.35, -0.5, 0.8 * (1 if d[2] > 0 else -1)]); light /= np.linalg.norm(light)
+    polys, cols, depth = [], [], []
     for o in objs:
-        s = doc.getObject(o).Shape.copy()
-        if offsets and o in offsets: s.translate(V(*offsets[o]))
-        shapes.append(s)
-    groups = TechDraw.projectEx(Part.makeCompound(shapes), V(*direction))   # V, V1, VN, VO, VI, H...
+        m = MeshPart.meshFromShape(Shape=doc.getObject(o).Shape, MaxLength=0.45)    # small triangles: they sort by depth
+        p = np.array([[v.x, v.y, v.z] for v in m.Points]) + (np.array(offsets[o]) if offsets and o in offsets else 0)
+        t = p[np.array([f.PointIndices for f in m.Facets])]
+        n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        ln = np.linalg.norm(n, axis=1); ok = ln > 1e-12
+        t, n = t[ok], n[ok] / ln[ok, None]
+        ok = n @ d > 0                                   # the faces that look at the eye
+        t, n = t[ok], n[ok]
+        shade = 0.42 + 0.58 * np.clip(n @ light, 0, 1) + 0.25 * np.clip(n @ d, 0, 1) ** 8
+        polys.append(np.stack([t @ r, t @ u], axis=2)); depth.append(t.mean(axis=1) @ d)
+        cols.append(np.clip(np.outer(shade, COL[o]), 0, 1))
+    polys, cols, depth = np.concatenate(polys), np.concatenate(cols), np.concatenate(depth)
+    o = np.argsort(depth)
     fig, ax = plt.subplots(figsize=size, dpi=160)
-    for g, lw, col in ((groups[0], 0.9, '#1b1d22'), (groups[3], 0.9, '#1b1d22'), (groups[1], 0.4, '#8a8f98')):   # sharp, outline, smooth
-        for e in g.Edges:
-            pts = e.discretize(Deflection=0.02)
-            ax.plot([-p.y if turn else p.x for p in pts], [p.x if turn else p.y for p in pts], color=col, lw=lw, solid_capstyle='round')
-    ax.set_aspect('equal'); ax.set_axis_off()
+    ax.add_collection(PolyCollection(polys[o], facecolors=cols[o], edgecolors=cols[o], linewidths=0.25))
+    ax.autoscale(); ax.set_aspect('equal'); ax.set_axis_off()
     fig.savefig(os.path.join(CASE, f'preview-{name}.png'), bbox_inches='tight', pad_inches=0.1); plt.close(fig)
 
 
@@ -49,12 +61,12 @@ def section(name, plane, d, objs, xlim, ylim, size):
 
 CASEP = ['Front', 'Back', 'Door']
 view('front', CASEP, (-0.45, -0.6, 0.66))
-view('back', CASEP, (-0.45, -0.6, -0.66))
+view('back', CASEP, (-0.45, -0.6, -0.66), up=-1)
 view('exploded', CASEP + ['Board', 'Parts', 'Cell', 'Contacts'], (-0.45, -0.6, -0.66),
-     {'Front': (0, 0, 14), 'Door': (0, 0, -18), 'Cell': (0, 0, -9)}, size=(11, 8))
+     {'Front': (0, 0, 14), 'Door': (0, 0, -18), 'Cell': (0, 0, -9)}, size=(11, 8), up=-1)
 YCc = ns['YC']
 ALL = ['Front', 'Back', 'Door', 'Board', 'Parts', 'Cell', 'Contacts']
 section('section-long', 'y', YCc, ALL, (-4, 86), (-14.5, 6), (14, 3.6))
-section('section-port', 'y', YCc, ALL, (-3.5, 12), (-3, 5.5), (9, 5))
+section('section-port', 'y', YCc, ALL, (-4, 22), (-14, 5.5), (10, 7.6))
 section('section-cell', 'x', 50.0, ALL, (-3.5, 14), (-14.5, 6), (5, 6))
 print('previews written')

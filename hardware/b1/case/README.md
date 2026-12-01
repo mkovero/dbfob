@@ -1,11 +1,11 @@
 # dbfob case, B1
 
-A case for the [B1 stick](../README.md) in three printed parts: a **front shell**, a **back shell** and a **cell door**. One round stick, the same section from end to end and the same rounded cap at both ends: a flat front with the LED bar and the button, a round back that holds the AAA cell. The mic looks **forward, out of the nose**, through a funnel with a felt plug in its mouth. Two M2 screws, one for the case and one for the cell door, so a drop can't throw the cell out.
+A case for the [B1 stick](../README.md) in three printed parts: a **front shell**, a **back shell** and a **cell door**. A flat front with the LED bar and the button; on the back a round bump for the AAA cell, which **slopes down to a flat tongue** at the mic end. The mic port goes **straight out of the back** through a dish in that tongue. Two M2 screws, one for the case and one for the cell door, so a drop can't throw the cell out.
 
 ![front](preview-front.png)
 ![back](preview-back.png)
 
-**Status: drawn 2026-12-01, not printed yet.** The fit is checked against the board model only; the cell contacts (MY-AAA-07) are modelled from the datasheet drawing. See [Open until the first print](#open-until-the-first-print). (The first drawing, with a thin tip blade and the port on the back, is in git: `dc8ba71`.)
+**Status: drawn 2026-12-01, not printed yet.** The fit is checked against the board model only; the cell contacts (MY-AAA-07) are modelled from the datasheet drawing. See [Open until the first print](#open-until-the-first-print). (Earlier drawings are in git: a thin tip blade with a step up to the cell, `dc8ba71`; one round stick with the port forward through the nose and a felt plug, `b1c9b00`.)
 
 Made for FDM on a Prusa MK2.5S (0.4 mm nozzle): **every part prints without supports**, and the faces that matter lie on the bed or face up.
 
@@ -22,12 +22,13 @@ Coordinates: x along the stick from the mic tip, y across it, z = 0 at the board
 | Tallest part on the front | SW1, 1.5 mm; 1.9 mm of room, 1.2 mm front face | datasheets |
 | Cell | AAA, 10.5 × 44.5 mm max, axis 5.65 mm behind the board (the contact's dimple), 0.35 mm of room all round | MY-AAA-07 drawing |
 | Walls | 1.95 mm sides, 1.9 mm door, 1.2 mm front face | |
-| Plastic | 11.7 cm³ as a solid (front 2.8, back 6.3, door 2.5): about 15 g in PETG, less with infill in the nose | report |
+| Tongue at the mic end | 5.0 mm behind the board, 2 mm edge radius; the slope up to the cell's bump runs from x 8.5 to 19, at 45° | |
+| Plastic | 10.1 cm³ as a solid (front 2.8, back 4.8, door 2.5): about 13 g in PETG, less with infill | report |
 
 ## The parts
 
 - **Front shell** holds the board, parts down, in a pocket: 0.6 mm ribs along the board's edges carry it, cut back wherever a part comes near the edge. Its face leaves the print bed at 45° and rounds into the side walls (a 1.8 mm shoulder), so it prints face down and still has no hard edge.
-- **Back shell** lies on the board's back face and holds it down: the nose with the mic's horn, the two rails of the cell bay, and the tail with the screw's thread and the keyring hole. Below the cell's axis it is round, and each end is half an ellipsoid.
+- **Back shell** lies on the board's back face and holds it down: the tongue with the mic's port, the slope, the two rails of the cell bay, and the tail with the screw's thread and the keyring hole. Below the cell's axis it is round, and the tail's end is half an ellipsoid.
 - **Cell door** is half a tube. A toe at its tail end goes under the tail, and a second M2 × 6 screw through a thick tab at its nose end holds it down. Its two skirts lap over the thinned tops of the rails; a bead along each skirt sits 0.2 mm in a groove and only stops the door rattling.
 
 ![exploded](preview-exploded.png)
@@ -36,29 +37,38 @@ Coordinates: x along the stick from the mic tip, y across it, z = 0 at the board
 
 ![port](preview-section-port.png)
 
-The mic's 0.6 mm sound hole comes out on the board's back, 4.36 mm from the board's tip end, on the centreline. With a full-height nose the port can't go out through the back (it would be a 13 mm well), so it goes **forward, through the nose**. Its shape comes out of a simulation: [acoustics/](acoustics/README.md) has the models, the numbers and the plot.
+The mic's 0.6 mm sound hole comes out on the board's back, 4.36 mm from the board's tip end, on the centreline. The port goes straight out through the tongue:
 
-- **A funnel** from the sound hole to the board's end, then **a straight mouth** 9 mm wide and 7.5 mm high through the nose. In section both are a house upside down: a flat top towards the board, upright sides, a 45° V below. So the port prints without support.
-- **The mouth is wider than the funnel's end:** 0.8 mm at each side and 1.4 mm deeper below, flush on top. The step is the seat of a **felt plug**, 2 mm thick, cut to the mouth's shape and pushed in. No glue.
-- **Why the plug.** A forward port is a cavity 8 mm deep with the mic at its closed end. Open, the model gives it a resonance near 12.5 kHz of about +22 dB, and +10 dB already at 8 kHz: a meter that reads pink noise 7 dB high. No mouth shape changes that much; resistance across the mouth does. With a plug of about 1600 Pa·s/m the port behaves like a hole flush in the nose's tip: +1.5 dB at 4 kHz and +3.9 dB at 8 kHz with the nose at the source, within ±1 dB to 12.5 kHz from the side. The plug also keeps pocket lint out of the funnel.
-- **Plug out for ultrasound.** Without it the port is a horn: +15 to +20 dB from 14 kHz up with the nose at the source, 8 to 10 dB less from the side. For the [ultrasound hunter](../../../docs/ultrasound-hunter.md) that is range and direction for free.
-- **It crosses no seam.** The funnel is open onto the board's back for its first 2 mm, 2.5 mm wide at the sound hole (so the hole can sit 0.9 mm off). Then its top sinks under a 0.55 mm skin of the back shell, and from the board's end on the port runs in one part. The gap around the board and the joint to the front shell don't open into it.
-- **No gap between case and board.** The back shell's face around the funnel is flat, lies on the board (bare there, under the coil) and is printed on the bed. The snap lips at the tip hold it down.
+- **A throat** Ø1.6 × 0.4 mm on the hole (so the hole can sit 0.5 mm off), then **a dish**: a cone, its wall 50° off the board, Ø9.3 mm where it meets the tongue's back. Wide and short: no sharp resonance, the model's response rises smoothly to a broad maximum at 16 to 20 kHz.
+- **The slope starts at the dish's rim** and runs up to the cell's bump at 45°, curved at both ends. No step and no lip between the bump and the port. The tongue's edge is rounded 2 mm all round.
+- **No gap between case and board.** The back shell's face around the throat is flat, lies on the board (bare there, under the coil) and is printed on the bed. The snap lips beside the dish hold it down.
+- **It prints as it is:** board side down, the dish opens upwards.
 
-**Not known until a case is printed:** whether the model is right, and which felt has the right resistance (shops don't state it). The fob can measure both: [acoustics/README.md](acoustics/README.md#to-measure-on-the-first-print). **Calibrate in the case, with the plug in.**
+**What the model says** ([acoustics/](acoustics/README.md) has the method, the numbers and the plot; nothing is measured yet). The port itself adds little, but the mic now sits in the middle of a 15 mm wide face, and that face is a baffle:
+
+| Sound arrives | 4 kHz | 8 kHz | 12.5 kHz | Pink noise, A-weighted, reads |
+|---|---|---|---|---|
+| onto the back (into the dish) | +3.0 dB | +8.9 dB | +14.8 dB | +4.1 dB |
+| onto the nose | +1.5 | +4.3 | +5.7 | +1.5 |
+| onto the front (the LEDs) | +0.8 | +3.0 | +5.1 | +0.9 |
+| mean of six directions | +1.6 | +5.6 | +9.9 | +2.1 |
+
+So the reading depends on which way the back faces, by about 3 dB on broadband noise. The firmware's correction filter can take the mean out; the spread stays. The port through the nose was 5 dB worse than this when open, and 1.5 dB better with exactly the right felt in it.
+
+**Pocket lint** collects in a dish. The throat is 1.6 mm: a pin clears it. An acoustic mesh sticker over the throat is an option once the case is measured without one.
 
 ## Other features
 
 - **Screw.** One M2 × 6 button head (ISO 7380), thread-forming, the same as rev A, from the front at the tail (x 80.8), past the end of the board. Ø2.4 clearance and a Ø4.0 × 2.4 mm counterbore in the front shell, Ø1.8 pilot 4.6 mm deep in the back shell: 3.7 mm of thread.
-- **Lips.** Lips on the front shell's side walls sit in grooves in the back shell. At the tip (x 2.5–10) they are 3.6 mm tall and **snap**: a bead on the inner face, 3 mm down, goes 0.15 mm into a groove. This is what holds the back shell on the board around the port; no metal near the coil. Further on (x 10–21, and 77–78.4 at the tail) they are 0.8 mm and only locate. Between them the rails leave no room for one.
+- **Lips.** Lips on the front shell's side walls sit in grooves in the back shell. At the tip (x 2.5–10) they are 3.6 mm tall and **snap**: a bead on the inner face, 3 mm down, goes 0.15 mm into a groove. This is what holds the back shell on the board around the port; no metal near the coil. Their grooves are why the tongue is 5 mm thick. Further on (x 10–21, and 77–78.4 at the tail) they are 0.8 mm and only locate. Between them the rails leave no room for one.
 - **Cell bay.** Open onto the board 8.9 mm wide; outside that, two ledges hold the board's edges and form the cradle. The end walls stand just behind the contacts' plates (x 24.5 and 76.1) as over-travel stops, so a cell pushed in askew bends a plate into the wall and not off its pad (the pads don't take levering, see the board's bring-up notes).
 - **Polarity key.** Two fins at the + end (x 71.5, 6.8 mm apart). The + button passes between them; a reversed cell's flat end stops on them 0.3–0.6 mm short of the contact. The board's silk marks + and − in the open bay too.
 - **Programming in the case.** Door off, cell out: the Tag-Connect pads and holes of J1 are open in the bay, and the front shell is hollow over the clip holes for the plug's legs. So the calibration can be done in the case.
 - **Keyring.** A Ø3.6 cross hole through the tail, 2.4 mm of plastic below it, with a countersink at each end so a split ring turns in it. The board's own ring hole (H1) is not used.
 - **LEDs.** One block under the front face with a 1.1 × 1.6 mm window per LED, 0.65 mm webs between them; it stops 0.2 mm above the LEDs so they don't light each other's windows.
 - **Button.** A tongue 5 × 10 mm cut free on three sides (0.8 mm slot), hinged towards the tail, 0.8 mm thick, with a Ø2.5 nub 0.2 mm above SW1's plunger and a Ø4 dimple outside. Hinge strain at full travel about 0.4 % (3·t·d / 2L², L = 8.6 mm, d = 0.25 mm).
-- **Door: toe and screw.** In a drop the cell is the hammer (11.5 g at some hundred g is tens of newtons on the door), so the door is held by shape and by a screw, not by a snap. The toe is a 45° cone, 1.1 mm long, under 0.5 mm and more of the tail's skin all round the lower half. The tab at the other end is 3.15 mm thick (1.55 mm under the screw's head), runs 5.5 mm into the nose, and takes the screw from the back at x 21.6: Ø4.2 × 1.6 mm counterbore, head flush, Ø1.8 pilot 5.2 mm deep in the nose.
-- **NFC.** The coil sits 3.1 mm under the front face: tap with the front of the tip. The back of the tip is 13 mm of plastic now.
+- **Door: toe and screw.** In a drop the cell is the hammer (11.5 g at some hundred g is tens of newtons on the door), so the door is held by shape and by a screw, not by a snap. The toe is a 45° cone, 1.1 mm long, under 0.5 mm and more of the tail's skin all round the lower half. The tab at the other end is 3.15 mm thick (1.55 mm under the screw's head), runs 5.5 mm towards the nose, and takes the screw from the back at x 21.6: Ø4.2 × 1.6 mm counterbore, head flush, Ø1.8 pilot 5.2 mm deep in the back shell, under the top of the slope.
+- **NFC.** The coil sits 3.1 mm under the front face and 5 mm above the tongue's back: tap with either side of the tip.
 
 ## Printing
 
@@ -76,9 +86,7 @@ What the printer has to bridge (from the report's `overhangs`, nothing else look
 - Back: the lip grooves (1.1 mm wide; the snap ones are 3.75 mm deep), the top of the keyring hole (Ø3.6) and of the screw pilot, the bead grooves (0.3 mm).
 - Door: the top of the screw hole and of its counterbore (Ø2.4, Ø4.2), which lie sideways.
 
-The port's walls are upright or at 45°. Its closed end and the skin over it thin out to nothing where the funnel's top sinks under the board's face; the slicer drops what is thinner than a line, which only makes the opening onto the board a little longer.
-
-The felt plug: 9.0 mm wide, 3.0 mm of upright sides, then a 45° point, 7.5 mm high in all (`felt_plug_mm` in the report). Cut it with a blade around a paper template.
+The dish and the slope face up in print: nothing to bridge. The slope's layers show as steps 0.2 mm apart, like contour lines.
 
 ## Assembly
 
@@ -94,7 +102,7 @@ The felt plug: 9.0 mm wide, 3.0 mm of upright sides, then a 45° point, 7.5 mm h
 - **The Tag-Connect plug** through the 8.9 mm bay opening, and its legs under the front shell (2.3 mm of room over the board there).
 - **Board thickness.** The pocket is 1.6 mm deep. A thicker board leaves a gap at the seam, a thinner one sits loose and the port's seal is lost: measure the boards and set `t` in `board_geometry.json`.
 - **The snap lips** (0.15 mm): whether they hold the tip closed, and whether they survive opening a few times. One number each: `SNAP_R`, `SNAP_H`.
-- **The port and its felt:** everything in [acoustics/](acoustics/README.md#to-measure-on-the-first-print). Also the level with the mouth open and taped, as on rev A: it tells whether the seal on the board holds.
+- **The port:** cased against bare, from three directions: [acoustics/](acoustics/README.md#to-measure-on-the-first-print). Also the level with the dish open and taped, as on rev A: it tells whether the seal on the board holds.
 - The button's feel, the LED windows' brightness and bleed.
 - NFC trim: the case doesn't change the coil much, but the trim capacitor is chosen with cell and case in place.
 
@@ -106,6 +114,7 @@ The felt plug: 9.0 mm wide, 3.0 mm of upright sides, then a 45° point, 7.5 mm h
 | `make_case.py` | The source: builds the three parts in FreeCAD, checks the fit and the overhangs |
 | `export_all.py` | Headless build: prints the report, writes the STEP and STL files |
 | `preview.py` | The drawings on this page |
+| `acoustics/` | The port's 3D acoustic model and its results |
 
 ```sh
 cd hardware/b1/case

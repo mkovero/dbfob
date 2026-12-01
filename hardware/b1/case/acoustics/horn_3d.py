@@ -1,4 +1,4 @@
-# 3D Helmholtz model of the real nose: the case's outer form with the funnel (acoustic_body() in
+# 3D Helmholtz model of the real nose: the case's outer form with the port (acoustic_body() in
 # ../make_case.py, as STEP), in a ball of air, a plane wave arriving in the stick's plane of
 # symmetry. Half the ball is meshed (the mirror plane is a rigid wall). Gives the same two things
 # as horn_axi.py: blocked pressure at the board's sound hole, and the impedance looking out.
@@ -15,7 +15,7 @@ C0, RHO_C, HOLE_R = 343e3, 1.204 * 343.0, 0.3
 GEOM = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'board_geometry.json')))
 YC = GEOM['board']['w'] / 2
 MIC = next(h['at'] for h in GEOM['holes'] if h['ref'] == 'MK1')
-CEN = np.array([2.0, YC, -4.2])
+CEN = np.array([4.0, YC, -2.0])                 # ACOUSTIC_CENTRE in ../make_case.py
 
 
 def mesh(step, h_far, h_near):
@@ -24,7 +24,7 @@ def mesh(step, h_far, h_near):
     gmsh.model.occ.synchronize()
     f = gmsh.model.mesh.field
     b = f.add('Box')
-    for k, v in (('VIn', h_near), ('VOut', h_far), ('XMin', -6), ('XMax', 6.5), ('YMin', YC - 1), ('YMax', YC + 8), ('ZMin', -14), ('ZMax', 1), ('Thickness', 10)):
+    for k, v in (('VIn', h_near), ('VOut', h_far), ('XMin', -4), ('XMax', 11), ('YMin', YC - 1), ('YMax', YC + 8), ('ZMin', -7), ('ZMax', 1), ('Thickness', 10)):
         f.setNumber(b, k, v)
     s = f.add('Ball')
     for k, v in (('VIn', 0.1), ('VOut', h_far), ('XCenter', MIC[0]), ('YCenter', YC), ('ZCenter', 0), ('Radius', 0.5), ('Thickness', 2.5)):
@@ -60,7 +60,7 @@ class Model:
         kform = BilinearForm(lambda u, v, w: dot(grad(u), grad(v)))
         self.K = kform.assemble(self.b).tocsc()
         self.Ks = None
-        if felt:                                     # the only air in this box is the port's
+        if felt:                                     # for the forward port (git b1c9b00): the only air in this box was the port's
             els = self.m.elements_satisfying(lambda x: (x[0] > felt[0]) & (x[0] < felt[1]) & (x[1] < YC + 5.5) & (x[2] < -0.3) & (x[2] > -9.5))
             self.Ks = kform.assemble(Basis(self.m, e, elements=els)).tocsc()
         self.M = BilinearForm(lambda u, v, w: u * v).assemble(self.b).tocsc()
