@@ -38,13 +38,17 @@ SLOT_HW = 4.45              # the bay opens onto the board this wide; outside it
 XN, XT, A_END = 1.8, 79.6, 5.0
 X_MIN = XN - A_END
 
-# mic port: a horn from the board's 0.6 mm sound hole forward through the nose. Square on its
-# corner in section, so it prints without support; it dives away from the board so that from the
-# board's end on it runs in the back shell alone and crosses no seam.
+# mic port: a funnel from the board's 0.6 mm sound hole forward through the nose (acoustics/README.md
+# has the why of its shape). In section a house upside down: a flat top towards the board, upright
+# sides, a 45 degree V below, so it prints without support. Its top sinks away from the board, so
+# from the board's end on it runs in the back shell alone and crosses no seam.
 MIC = next(tuple(h['at']) for h in GEOM['holes'] if h['ref'] == 'MK1')
 HORN_X0 = MIC[0] + 0.6      # closed end, just behind the sound hole
-HORN_Z0, HORN_H0 = -0.2, 1.1           # axis and half diagonal there: 1.8 mm open onto the board
-HORN_DIVE, HORN_FLARE = 0.55, 0.28     # per mm towards the tip: the axis sinks, the half diagonal grows
+HORN_THROAT = (1.8, 0.4, 1.0)          # width, top z, height of the upright sides; open onto the board where the top is above 0
+HORN_X1 = 0.2                          # the funnel ends here, at the board's end ...
+HORN_END = (7.4, -0.55, 2.4)
+HORN_SEAT = (9.0, -0.55, 3.0)          # ... in a straight mouth with a step all round: the seat of the felt plug
+FELT_T = 2.0                           # the plug's thickness (acoustics/: about 400 to 800 Pa s/m)
 
 # front shell to back shell: one screw at the tail, lips at the sides; the lips at the tip are
 # tall and snap, to hold the back shell down on the board around the port
@@ -118,7 +122,7 @@ def ellipsoid(xc, a):
     arc = ellipse(xc, a, AX_Z).toShape(-math.pi / 2, math.pi / 2)
     p0, p1 = arc.Vertexes[0].Point, arc.Vertexes[-1].Point
     face = Part.Face(Part.Wire([arc, Part.makeLine(p1, p0)]))
-    return face.revolve(V(xc, YC, AX_Z), V(1, 0, 0), 360)
+    return face.revolve(V(xc, YC, AX_Z), V(1, 0, 0), -180)      # the half below the axis only: no seam in it
 
 
 def edges_at_z(shape, z):
@@ -173,14 +177,40 @@ def barrel():
     return upper.fuse(lower).removeSplitter()
 
 
+def horn_section(x):
+    """Width, top z and side height of the port at x."""
+    if x < HORN_X1: return HORN_SEAT
+    t = (HORN_X0 - x) / (HORN_X0 - HORN_X1)
+    return tuple(a + (b - a) * t for a, b in zip(HORN_THROAT, HORN_END))
+
+
+def house(x, sec):
+    w, zt, sh = sec
+    pts = [V(x, YC - w / 2, zt), V(x, YC + w / 2, zt), V(x, YC + w / 2, zt - sh), V(x, YC, zt - sh - w / 2), V(x, YC - w / 2, zt - sh)]
+    return Part.makePolygon(pts + [pts[0]])
+
+
 def horn():
-    """The mic port, as the solid to cut from the back shell."""
-    def square(x):
-        dx = HORN_X0 - x
-        z, h = HORN_Z0 - HORN_DIVE * dx, HORN_H0 + HORN_FLARE * dx
-        pts = [V(x, YC - h, z), V(x, YC, z + h), V(x, YC + h, z), V(x, YC, z - h)]
-        return Part.makePolygon(pts + [pts[0]])
-    return Part.makeLoft([square(HORN_X0), square(X_MIN - 1.5)], True, True)
+    """The mic port, as the solid to cut from the back shell: funnel, then the straight mouth."""
+    funnel = Part.makeLoft([house(HORN_X0, HORN_THROAT), house(HORN_X1, HORN_END)], True, True)
+    mouth = Part.Face(house(HORN_X1 + 0.01, HORN_SEAT)).extrude(V(X_MIN - 1 - HORN_X1, 0, 0))
+    return funnel.fuse(mouth)
+
+
+def felt():
+    """The plug: cut it from felt this shape. Returned as a solid in its place."""
+    return Part.Face(house(HORN_X1, HORN_SEAT)).extrude(V(-FELT_T, 0, 0))
+
+
+def acoustic_body():
+    """The case as the sound sees it: the outer form with the funnel, nothing else. For acoustics/."""
+    return barrel().cut(horn()).fuse(front_outer()).removeSplitter()
+
+
+def acoustic_air(radius, centre=(2.0, YC, -4.2)):
+    """Half a ball of air around the nose, on one side of the stick's mirror plane, less the case."""
+    ball = Part.makeSphere(radius, V(*centre), V(0, 1, 0)).common(box(-200, YC, -200, 200, 200, 200))   # poles off the mirror plane
+    return ball.cut(acoustic_body())
 
 
 # ---- parts ----------------------------------------------------------------------------------
@@ -328,23 +358,17 @@ def export(doc, out_dir):
 
 
 def port_report():
-    """The horn's size, and an estimate of its first resonance: a cone closed at the throat and
-    open at the mouth resonates where tan(kL) = -k r1, r1 the throat's distance from the apex."""
-    run = HORN_X0 - X_MIN
-    slant = math.hypot(1, HORN_DIVE)
-    length = run * slant
-    h1 = HORN_H0 + HORN_FLARE * run
-    r1 = HORN_H0 / (HORN_FLARE / slant)
-    l_eff = length + 0.6 * math.sqrt(2 * h1 * h1 / math.pi)          # end correction at the mouth
-    lo, hi = math.pi / 2 + 1e-6, math.pi                              # tan(th) + th r1/L = 0, by bisection
-    for _ in range(60):
-        th = (lo + hi) / 2
-        lo, hi = (th, hi) if math.tan(th) + th * r1 / l_eff < 0 else (lo, th)
-    return {'horn_length_mm': round(length, 2), 'throat_area_mm2': round(2 * HORN_H0 ** 2, 2),
-            'mouth_area_mm2': round(2 * h1 * h1, 1), 'mouth_diagonal_mm': round(2 * h1, 2),
-            'open_on_board_at_hole_mm': round(2 * (HORN_H0 + HORN_Z0 - (HORN_DIVE - HORN_FLARE) * (HORN_X0 - MIC[0])), 2),
-            'skin_over_horn_at_board_end_mm': round(-(HORN_Z0 + HORN_H0 - (HORN_DIVE - HORN_FLARE) * HORN_X0), 2),
-            'first_resonance_khz_estimate': round(th * 343 / (2 * math.pi * l_eff), 1)}
+    """The port's numbers. Its response is not a formula: see acoustics/."""
+    w0, zt0, s0 = HORN_THROAT
+    slope = (HORN_END[1] - zt0) / (HORN_X0 - HORN_X1)
+    area = lambda sec: sec[0] * sec[2] + sec[0] ** 2 / 4
+    w, zt, sh = HORN_SEAT
+    return {'open_on_board_mm': [round(HORN_X0 + zt0 / slope, 2), round(HORN_X0, 2)],
+            'open_width_at_hole_mm': round(horn_section(MIC[0])[0], 2),
+            'skin_over_port_at_board_end_mm': round(-HORN_SEAT[1], 2),
+            'funnel_area_mm2': [round(area((w0, 0, s0 - zt0)), 1), round(area(HORN_END), 1)],
+            'mouth_area_mm2': round(area(HORN_SEAT), 1),
+            'felt_plug_mm': {'width': w, 'upright': sh, 'height': round(sh + w / 2, 2), 'thickness': FELT_T}}
 
 
 def build(doc_name='b1_case'):

@@ -9,4 +9,7 @@ exec(compile(open(os.path.join(CASE, 'make_case.py')).read(), 'make_case.py', 'e
 doc, report = ns['doc'], ns['report']
 if not os.environ.get('NO_EXPORT'):
     report['files'] = [os.path.basename(f) for f in ns['export'](doc, CASE)]
+if os.environ.get('ACOUSTIC_AIR'):
+    for r in (22, 35):                       # air around the nose, for acoustics/horn_3d.py
+        ns['acoustic_air'](r).exportStep(os.environ['ACOUSTIC_AIR'] + f'-{r}.step')
 print('REPORT', json.dumps(report), flush=True)

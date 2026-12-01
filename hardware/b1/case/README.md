@@ -1,6 +1,6 @@
 # dbfob case, B1
 
-A case for the [B1 stick](../README.md) in three printed parts: a **front shell**, a **back shell** and a **cell door**. One round stick, the same section from end to end and the same rounded cap at both ends: a flat front with the LED bar and the button, a round back that holds the AAA cell. The mic looks **forward, out of the nose**, through a short horn. Two M2 screws, one for the case and one for the cell door, so a drop can't throw the cell out.
+A case for the [B1 stick](../README.md) in three printed parts: a **front shell**, a **back shell** and a **cell door**. One round stick, the same section from end to end and the same rounded cap at both ends: a flat front with the LED bar and the button, a round back that holds the AAA cell. The mic looks **forward, out of the nose**, through a funnel with a felt plug in its mouth. Two M2 screws, one for the case and one for the cell door, so a drop can't throw the cell out.
 
 ![front](preview-front.png)
 ![back](preview-back.png)
@@ -36,21 +36,16 @@ Coordinates: x along the stick from the mic tip, y across it, z = 0 at the board
 
 ![port](preview-section-port.png)
 
-The mic's 0.6 mm sound hole comes out on the board's back, 4.36 mm from the board's tip end, on the centreline. With a full-height nose the port can't go out through the back any more (it would be a 13 mm well), so it goes **forward: a horn through the nose**.
+The mic's 0.6 mm sound hole comes out on the board's back, 4.36 mm from the board's tip end, on the centreline. With a full-height nose the port can't go out through the back (it would be a 13 mm well), so it goes **forward, through the nose**. Its shape comes out of a simulation: [acoustics/](acoustics/README.md) has the models, the numbers and the plot.
 
-- **Shape.** A pyramid, square on its corner in section: 2.2 mm across the corners at its closed end just behind the sound hole, 6.8 mm at the mouth in the middle of the nose, 9.3 mm long. Standing on its corner it has no flat roof, so it prints without support.
-- **It dives away from the board** (29°). For the first 3 mm it is open onto the board's back, 1.5 mm wide at the sound hole (0.44 mm of misalignment allowed). Then a wedge of the back shell closes it off: 0.44 mm thick at the board's end, 1.3 mm at the nose. So from the board's end on, the horn runs in one part and **crosses no seam**; the gap around the board and the joint to the front shell don't open into it.
-- **No gap between case and board.** The back shell's face around the horn is flat, lies on the board (bare there, under the coil) and is printed on the bed. The snap lips at the tip hold it down.
-- **No membrane or mesh**, as before.
+- **A funnel** from the sound hole to the board's end, then **a straight mouth** 9 mm wide and 7.5 mm high through the nose. In section both are a house upside down: a flat top towards the board, upright sides, a 45° V below. So the port prints without support.
+- **The mouth is wider than the funnel's end:** 0.8 mm at each side and 1.4 mm deeper below, flush on top. The step is the seat of a **felt plug**, 2 mm thick, cut to the mouth's shape and pushed in. No glue.
+- **Why the plug.** A forward port is a cavity 8 mm deep with the mic at its closed end. Open, the model gives it a resonance near 12.5 kHz of about +22 dB, and +10 dB already at 8 kHz: a meter that reads pink noise 7 dB high. No mouth shape changes that much; resistance across the mouth does. With a plug of about 1600 Pa·s/m the port behaves like a hole flush in the nose's tip: +1.5 dB at 4 kHz and +3.9 dB at 8 kHz with the nose at the source, within ±1 dB to 12.5 kHz from the side. The plug also keeps pocket lint out of the funnel.
+- **Plug out for ultrasound.** Without it the port is a horn: +15 to +20 dB from 14 kHz up with the nose at the source, 8 to 10 dB less from the side. For the [ultrasound hunter](../../../docs/ultrasound-hunter.md) that is range and direction for free.
+- **It crosses no seam.** The funnel is open onto the board's back for its first 2 mm, 2.5 mm wide at the sound hole (so the hole can sit 0.9 mm off). Then its top sinks under a 0.55 mm skin of the back shell, and from the board's end on the port runs in one part. The gap around the board and the joint to the front shell don't open into it.
+- **No gap between case and board.** The back shell's face around the funnel is flat, lies on the board (bare there, under the coil) and is printed on the bed. The snap lips at the tip hold it down.
 
-**What it costs, estimated.** The path from the outside to the mic is now 9.3 mm of horn plus the board's 1.6 mm hole, where the first drawing had 1.6 + 1.6 mm. A cone closed at the throat and open at the mouth has its first resonance where tan(kL) = −k·r₁ (r₁: the throat's distance from the cone's apex); with the end correction at the mouth that is **about 12 kHz** (`first_resonance_khz_estimate` in the report). The mouth is wide for its length, so the peak should be broad and low, but it is in the audio band: expect some dB of rise from about 8 kHz, a peak near 12 kHz, and ripple above it. The first drawing kept everything flat to above 20 kHz.
-
-- For the **meter**: the calibration at 1 kHz doesn't see it. Sounds with much energy above 8 kHz will read high until the firmware corrects for the measured response (a notch or shelf in the weighting filter). Measure it first.
-- For the [ultrasound hunter](../../../docs/ultrasound-hunter.md): the horn makes the stick directional, **point the nose at the source**, which is the natural way to hold it. The level above 15 kHz depends on frequency (the horn's higher modes), so it finds and compares, it doesn't measure.
-
-A shorter horn would move the resonance up, but the length is set by the board: the sound hole is 4.4 mm from the board's end, and the nose needs 3.2 mm in front of that.
-
-**To measure:** the raw capture from the hunter's first step, bare board against cased board, same source and distance, on axis. That shows the real peak, and gives the correction.
+**Not known until a case is printed:** whether the model is right, and which felt has the right resistance (shops don't state it). The fob can measure both: [acoustics/README.md](acoustics/README.md#to-measure-on-the-first-print). **Calibrate in the case, with the plug in.**
 
 ## Other features
 
@@ -81,7 +76,9 @@ What the printer has to bridge (from the report's `overhangs`, nothing else look
 - Back: the lip grooves (1.1 mm wide; the snap ones are 3.75 mm deep), the top of the keyring hole (Ø3.6) and of the screw pilot, the bead grooves (0.3 mm).
 - Door: the top of the screw hole and of its counterbore (Ø2.4, Ø4.2), which lie sideways.
 
-The horn's walls all stand at 45°. Its closed end and the wedge over it thin out to nothing where the horn dives under the board's face; the slicer drops what is thinner than a line, which only makes the opening onto the board a little longer.
+The port's walls are upright or at 45°. Its closed end and the skin over it thin out to nothing where the funnel's top sinks under the board's face; the slicer drops what is thinner than a line, which only makes the opening onto the board a little longer.
+
+The felt plug: 9.0 mm wide, 3.0 mm of upright sides, then a 45° point, 7.5 mm high in all (`felt_plug_mm` in the report). Cut it with a blade around a paper template.
 
 ## Assembly
 
@@ -97,7 +94,7 @@ The horn's walls all stand at 45°. Its closed end and the wedge over it thin ou
 - **The Tag-Connect plug** through the 8.9 mm bay opening, and its legs under the front shell (2.3 mm of room over the board there).
 - **Board thickness.** The pocket is 1.6 mm deep. A thicker board leaves a gap at the seam, a thinner one sits loose and the port's seal is lost: measure the boards and set `t` in `board_geometry.json`.
 - **The snap lips** (0.15 mm): whether they hold the tip closed, and whether they survive opening a few times. One number each: `SNAP_R`, `SNAP_H`.
-- **The port:** the level difference with the mouth open and taped, as on rev A (it tells whether the seal on the board holds), and the bare-against-cased spectrum above.
+- **The port and its felt:** everything in [acoustics/](acoustics/README.md#to-measure-on-the-first-print). Also the level with the mouth open and taped, as on rev A: it tells whether the seal on the board holds.
 - The button's feel, the LED windows' brightness and bleed.
 - NFC trim: the case doesn't change the coil much, but the trim capacitor is chosen with cell and case in place.
 
