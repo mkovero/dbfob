@@ -139,6 +139,7 @@ docs/            part selection, hardware audit, log readout ideas
 - [ ] Rev B: fit the cell contacts and run from a real AAA; supply ripple at the mic; bring up boards 2–5.
 - [ ] Rev B: port the metering firmware to the CH32L103 and the new mic, and write the log to the tag. Full-band A-weighting to 20 kHz is the goal there: rev A stops at 11.7 kHz, which reads only ~0.2–0.9 dB low on broadband noise, but high-frequency content is exactly what a listener stops noticing after a few drinks at a club ([band limit](firmware/README.md#signal-chain)).
 - [ ] Rev B: a case for the stick.
+- [ ] Parked: an ultrasound hunter mode, to find devices that are loud above human hearing ([docs/ultrasound-hunter.md](docs/ultrasound-hunter.md)).
 - [ ] Dosimeter: confirm the 12 h auto-off and the flash log over a full night, then occlusion (pocket) detection.
 - [ ] Get a batch into a venue and see if people use them.
 
