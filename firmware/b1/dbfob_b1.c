@@ -424,7 +424,7 @@ static void spot_check(void)
 
 // ---- dose log in the tag ---------------------------------------------------------------------
 // The run is kept in the NFC tag as the address the tag hands to a phone:
-//   https://mkovero.github.io/dbfob/#A<period><end><one character per sample>
+//   https://dbfob.mui.fi/#A<period><end><one character per sample>
 // so a tap opens a page that draws the night (docs/index.html), with no app, and with the cell
 // dead. What follows the '#' never leaves the phone. The characters are base64url digits:
 //   A         format
@@ -439,14 +439,16 @@ static void spot_check(void)
 // the address at power-on (`tagurl` line; tools/tag_url.py decodes it).
 #define TAG_ADDR          0x55           // NT3H2111 factory I2C address
 #define TAG_END_BLOCK     0x38           // first block past the user memory used (0x38 holds the dynamic lock bytes)
-#define TAG_URL           "mkovero.github.io/dbfob/#"       // after "https://"
+#define TAG_URL           "dbfob.mui.fi/#"                  // after "https://"
 #define TAG_HDR           (12 + sizeof TAG_URL - 1)        // message bytes before the 'A'
 #define TAG_FIRST         (TAG_HDR + 3)                     // message offset of the first sample
-#define TAG_MAX_SAMPLES   830            // the capability container declares 872 bytes
+// The capability container declares 872 bytes: the message, with its 16 fixed bytes and its
+// terminator, has to fit.
+#define TAG_MAX_SAMPLES   (872 - 16 - (sizeof TAG_URL - 1))
 #define TAG_LEN_EVERY     10
 // The three-byte length form is only valid from 255 up, so a shorter run is padded to this many
 // samples with '.', which the page takes as "not written".
-#define TAG_MIN_SAMPLES   219
+#define TAG_MIN_SAMPLES   (255 - 11 - (sizeof TAG_URL - 1))
 #define END_RUNNING       0
 #define END_STOPPED       1
 #define END_AUTO_OFF      2
@@ -799,7 +801,7 @@ static void dose_stop(int state)
 // One sample into the tag. The lengths follow every TAG_LEN_EVERY samples.
 static void dose_log_sample(const reading_t *r)
 {
-	if (!dose.logged || dose.logged > TAG_MAX_SAMPLES) return;   // no log, or full (13.8 h at one a minute)
+	if (!dose.logged || dose.logged > TAG_MAX_SAMPLES) return;   // no log, or full (14 h at one a minute)
 	uint32_t n = dose.logged - 1;
 	int32_t v = 0;                                            // invalid
 	if (!r->invalid && r->dba != INT32_MIN) {
