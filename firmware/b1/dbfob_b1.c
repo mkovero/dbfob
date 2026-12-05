@@ -22,7 +22,7 @@
 //   PA10          D4 cathode: held low (rev A's light sense through it does not work on this pad)
 //   PA0           button to VDD, WKUP
 //   PA7           the cell, through R11 (ADC channel 7)
-//   PB0 FD, PB10 SCL, PB11 SDA, PB14 NFC_VCC: the tag, not used yet
+//   PB0 FD, PB10 SCL, PB11 SDA, PB14 NFC_VCC: the tag; holds the dosimeter's log
 //
 // NOT YET RUN ON A BOARD. Constants marked BRINGUP are estimates to set on the bench.
 #include "ch32fun.h"
@@ -422,6 +422,149 @@ static void spot_check(void)
 	show_two(r.overload ? LED_R : band(r.dba), r.overload ? LED_R : band(r.dba - PLUG_DB * 256), duty);
 }
 
+// ---- dose log in the tag ---------------------------------------------------------------------
+// The last run is kept in the NFC tag's EEPROM, after the NDEF message (blocks 1-2, the URL a
+// phone opens): blocks 3 to 0x37, 848 bytes. It survives taking the cell out, and a phone can
+// read it as raw tag memory with the cell dead. A phone's NDEF reader does not see it: the
+// message's terminator comes before it. On the bench the fob prints it at power-on
+// (`taglog` lines; tools/tag_log.py decodes them). Layout as rev A's flash log, little endian:
+//   0x00 u16 DOSE_LOG_MAGIC   0x02 u16 CAL_DB_Q8   0x04 u32 period in ms
+//   0x08 u16 1                0x0A u16 sample ms   0x0C... one byte per sample:
+//   1-250 = dBA (code / 2 + 20, 0.5 dB steps), 0 = invalid, 0xFB = the next sample overloaded
+//   (its level follows and is a lower bound), 0xFC = low battery (not written yet on B1),
+//   0xFD = stopped, 0xFE = auto-off, 0xFF = not written.
+// The tag is powered from PB14 only while it is read or written. A sample rewrites one 16-byte
+// block (4.5 ms in the EEPROM), so a block is written 16 times a run: no concern at 500k cycles.
+#define TAG_ADDR          0x55           // NT3H2111 factory I2C address
+#define TAG_LOG_BLOCK     3
+#define TAG_LOG_END       0x38           // first block past the log (0x38 holds the dynamic lock bytes)
+#define DOSE_LOG_SIZE     ((TAG_LOG_END - TAG_LOG_BLOCK) * 16)
+#define DOSE_LOG_MAGIC    0xDB01
+#define DOSE_LOG_HDR      12
+#define LOG_OVERLOAD      0xFB
+#define LOG_STOPPED       0xFD
+#define LOG_AUTO_OFF      0xFE
+
+// I2C by hand on PB10 (SCL) / PB11 (SDA), open drain; the board's pull-ups go to the tag's supply.
+// As in firmware/b1-test, which formatted the tag.
+static void i2c_scl(int v) { funDigitalWrite(PB10, v); Delay_Us(10); }
+static void i2c_sda(int v) { funDigitalWrite(PB11, v); Delay_Us(10); }
+static void i2c_start(void) { i2c_sda(1); i2c_scl(1); i2c_sda(0); i2c_scl(0); }
+static void i2c_stop(void) { i2c_sda(0); i2c_scl(1); i2c_sda(1); }
+
+static int i2c_write(uint8_t b)                           // 1 on ACK
+{
+	for (int i = 0; i < 8; i++, b <<= 1) { i2c_sda(b >> 7 & 1); i2c_scl(1); i2c_scl(0); }
+	i2c_sda(1);
+	i2c_scl(1);
+	int ack = !funDigitalRead(PB11);
+	i2c_scl(0);
+	return ack;
+}
+
+static uint8_t i2c_read(int ack)
+{
+	uint8_t b = 0;
+	i2c_sda(1);
+	for (int i = 0; i < 8; i++) { i2c_scl(1); b = b << 1 | funDigitalRead(PB11); i2c_scl(0); }
+	i2c_sda(!ack); i2c_scl(1); i2c_scl(0); i2c_sda(1);
+	return b;
+}
+
+static void tag_power(int on)
+{
+	if (on) {
+		funDigitalWrite(PB10, 1);
+		funDigitalWrite(PB11, 1);
+		funPinMode(PB10, GPIO_CFGLR_OUT_10Mhz_OD);
+		funPinMode(PB11, GPIO_CFGLR_OUT_10Mhz_OD);
+		funDigitalWrite(PB14, 1);
+		Delay_Ms(10);
+	} else {
+		// lines to analog before the tag's supply drops, so it is not fed through them
+		funPinMode(PB10, GPIO_CFGLR_IN_ANALOG);
+		funPinMode(PB11, GPIO_CFGLR_IN_ANALOG);
+		funDigitalWrite(PB14, 0);
+	}
+}
+
+static int tag_read(int n, uint8_t *blk)                  // 1 if the tag answered
+{
+	i2c_start();
+	int ok = i2c_write(TAG_ADDR << 1) & i2c_write(n);
+	i2c_stop();
+	i2c_start();
+	ok &= i2c_write(TAG_ADDR << 1 | 1);
+	for (int i = 0; i < 16; i++) blk[i] = i2c_read(i < 15);
+	i2c_stop();
+	return ok;
+}
+
+static int tag_write(int n, const uint8_t *blk)           // 1 if every byte was ACKed
+{
+	if (n < TAG_LOG_BLOCK || n >= TAG_LOG_END) return 0;      // never the tag's own blocks or the URL
+	i2c_start();
+	int ok = i2c_write(TAG_ADDR << 1) & i2c_write(n);
+	for (int i = 0; i < 16; i++) ok &= i2c_write(blk[i]);
+	i2c_stop();
+	Delay_Ms(10);                                             // EEPROM write time (4.5 ms in the datasheet)
+	return ok;
+}
+
+// Tag powered: put n bytes at log position pos. Reads each block back first, since nothing of
+// the log is kept in RAM across the wakes.
+static int tag_log_put(uint32_t pos, const uint8_t *b, int n)
+{
+	uint8_t blk[16];
+	int ok = 1;
+	while (n > 0 && pos < DOSE_LOG_SIZE) {
+		int block = TAG_LOG_BLOCK + pos / 16;
+		ok &= tag_read(block, blk);
+		if (!ok) break;
+		for (; n > 0 && TAG_LOG_BLOCK + (int)(pos / 16) == block; n--, pos++) blk[pos % 16] = *b++;
+		ok &= tag_write(block, blk);
+	}
+	return ok;
+}
+
+static int dose_log_start(void)                           // clears the log and writes its header
+{
+	uint8_t blk[16];
+	for (int i = 0; i < 16; i++) blk[i] = 0xFF;
+	tag_power(1);
+	int ok = 1;
+	for (int n = TAG_LOG_BLOCK + 1; n < TAG_LOG_END && ok; n++) ok &= tag_write(n, blk);
+	uint32_t period_ms = DOSE_PERIOD_S * 1000UL;
+	blk[0] = (uint8_t)DOSE_LOG_MAGIC; blk[1] = DOSE_LOG_MAGIC >> 8;
+	blk[2] = (uint8_t)CAL_DB_Q8; blk[3] = (uint8_t)(CAL_DB_Q8 >> 8);
+	blk[4] = (uint8_t)period_ms; blk[5] = (uint8_t)(period_ms >> 8);
+	blk[6] = (uint8_t)(period_ms >> 16); blk[7] = (uint8_t)(period_ms >> 24);
+	blk[8] = 1; blk[9] = 0;
+	blk[10] = (uint8_t)DOSE_SAMPLE_MS; blk[11] = DOSE_SAMPLE_MS >> 8;
+	if (ok) ok &= tag_write(TAG_LOG_BLOCK, blk);
+	tag_power(0);
+	return ok;
+}
+
+static void tag_log_dump(void)                            // at power-on: the last run, as text
+{
+	uint8_t blk[16];
+	tag_power(1);
+	if (!tag_read(TAG_LOG_BLOCK, blk)) printf("taglog: no tag\n");
+	else if (blk[0] != (uint8_t)DOSE_LOG_MAGIC || blk[1] != DOSE_LOG_MAGIC >> 8) printf("taglog: empty\n");
+	else for (int n = TAG_LOG_BLOCK; n < TAG_LOG_END; n++) {
+		if (!tag_read(n, blk)) { printf("taglog: read failed at block %d\n", n); break; }
+		int used = 0;
+		for (int i = 0; i < 16; i++) used |= blk[i] != 0xFF;
+		if (!used) break;                                     // the rest was never written
+		printf("taglog %02x:", n);
+		for (int i = 0; i < 16; i++) printf(" %02x", blk[i]);
+		printf("\n");
+	}
+	printf("taglog end\n");
+	tag_power(0);
+}
+
 // ---- dosimeter -------------------------------------------------------------------------------
 // Long press starts it: the fob then wakes from Standby on the RTC's alarm every DOSE_PERIOD_S
 // and samples DOSE_SAMPLE_MS with the LEDs off. Each sample stands for one period. A triple
@@ -439,6 +582,7 @@ static struct {
 	uint64_t sum_ms;                                          // sum of the valid samples' mean squares
 	uint32_t stopped_s;                                       // elapsed time, once stopped
 	uint16_t next;                                            // the next sample is due at next * DOSE_PERIOD_S
+	uint16_t log_pos;                                         // next free byte of the log; 0 = no log (the tag did not answer)
 } dose;
 static uint32_t lsi_hz;                                       // printed
 
@@ -458,7 +602,9 @@ static void dose_save(void)
 	BKP->DATAR1 = dose.state; BKP->DATAR2 = dose.samples; BKP->DATAR3 = dose.valid;
 	BKP->DATAR4 = (uint16_t)dose.sum_ms; BKP->DATAR5 = (uint16_t)(dose.sum_ms >> 16);
 	BKP->DATAR6 = (uint16_t)(dose.sum_ms >> 32); BKP->DATAR7 = (uint16_t)(dose.sum_ms >> 48);
-	BKP->DATAR8 = (uint16_t)dose.stopped_s; BKP->DATAR9 = (uint16_t)(dose.stopped_s >> 16);
+	// registers 8 and 9: the log position while it runs, the elapsed time once stopped
+	if (dose.state == DOSE_ON) BKP->DATAR8 = dose.log_pos;
+	else { BKP->DATAR8 = (uint16_t)dose.stopped_s; BKP->DATAR9 = (uint16_t)(dose.stopped_s >> 16); }
 	BKP->DATAR10 = dose.next;
 }
 
@@ -550,9 +696,9 @@ static void dose_load(void)
 	dose.samples = BKP->DATAR2; dose.valid = BKP->DATAR3;
 	dose.sum_ms = (uint64_t)BKP->DATAR4 | (uint64_t)BKP->DATAR5 << 16 | (uint64_t)BKP->DATAR6 << 32 |
 	              (uint64_t)BKP->DATAR7 << 48;
-	dose.stopped_s = (uint32_t)BKP->DATAR8 | (uint32_t)BKP->DATAR9 << 16;
 	dose.next = BKP->DATAR10;
-	if (dose.state == DOSE_ON) { lsi_on(); rtc_sync(); }
+	if (dose.state == DOSE_ON) { dose.log_pos = BKP->DATAR8; lsi_on(); rtc_sync(); }
+	else dose.stopped_s = (uint32_t)BKP->DATAR8 | (uint32_t)BKP->DATAR9 << 16;
 }
 
 static uint32_t dose_elapsed_s(void) { return dose.state == DOSE_ON ? rtc_cnt() : dose.stopped_s; }
@@ -599,7 +745,9 @@ static void dose_print(const char *what)
 	printf("\n");
 }
 
-static void dose_stop(int state)                          // no printf: also called on the HSI, with a weak cell
+// No printf and no delays: also called on the HSI, with a weak cell. The log's end mark is
+// written by the callers that have the time for it (dose_log_end).
+static void dose_stop(int state)
 {
 	dose.stopped_s = rtc_cnt();
 	dose.state = state;
@@ -607,14 +755,33 @@ static void dose_stop(int state)                          // no printf: also cal
 	rtc_stop();
 }
 
+static void dose_log_bytes(const uint8_t *b, int n)
+{
+	if (!dose.log_pos || dose.log_pos + n > DOSE_LOG_SIZE) return;   // no log, or full (13.9 h at one a minute)
+	tag_power(1);
+	int ok = tag_log_put(dose.log_pos, b, n);
+	tag_power(0);
+	if (ok) dose.log_pos += n;
+	else printf("taglog: write failed at %u\n", dose.log_pos);
+}
+
+static void dose_log_end(uint8_t marker) { dose_log_bytes(&marker, 1); }
+
 static void dose_sample(void)
 {
 	reading_t r = measure("dose_sample", DOSE_SAMPLE_MS, 0, 0);
+	uint8_t code[2] = { LOG_OVERLOAD, 0 };
+	if (!r.invalid && r.dba != INT32_MIN) {
+		int32_t c = (r.dba - 20 * 256 + 64) >> 7;                // (dBA - 20) * 2, rounded
+		code[1] = c < 1 ? 1 : c > 250 ? 250 : (uint8_t)c;
+	}
+	if (code[1] && r.overload) dose_log_bytes(code, 2);
+	else dose_log_bytes(code + 1, 1);
 	dose.samples++;
 	if (!r.invalid) { dose.sum_ms += r.ms; dose.valid++; }
 	dose.next++;
 	dose_save();
-	if (dose_elapsed_s() >= DOSE_MAX_S) { dose_stop(DOSE_DONE); dose_print("auto_off"); }   // kept: a click still shows it
+	if (dose_elapsed_s() >= DOSE_MAX_S) { dose_log_end(LOG_AUTO_OFF); dose_stop(DOSE_DONE); dose_print("auto_off"); }   // kept: a click still shows it
 }
 
 static void wait_release(void);
@@ -625,6 +792,8 @@ static void dose_start(void)
 	printf("dose rtc ok=%d lsi_hz=%lu\n", ok, (unsigned long)lsi_hz);
 	if (!ok) { rtc_stop(); dose.state = DOSE_OFF; show_invalid(DUTY_MAX); return; }
 	dose = (typeof(dose)){ .state = DOSE_ON };
+	dose.log_pos = dose_log_start() ? DOSE_LOG_HDR : 0;
+	if (!dose.log_pos) printf("taglog: no tag, this run is not logged\n");
 	dose_save();
 	for (int i = 0; i < 2; i++) { leds_bar(0, 0); Delay_Ms(150); leds_bar(4, DUTY_MIN * 4); Delay_Ms(150); }
 	leds_bar(0, 0);
@@ -805,6 +974,7 @@ int main(void)
 		// Stay awake 3 s after power-on so a programmer can attach before the first Standby.
 		for (int i = 0; i < 4; i++) { led_set(i, DUTY_SWEEP); Delay_Ms(750); }
 		led_set(LED_NONE, 0);
+		tag_log_dump();
 	}
 	for (;;) {
 		// Normally one pass: Standby does not return, and its wake starts main() again with
@@ -828,6 +998,7 @@ int main(void)
 			if (dose.state == DOSE_ON) {
 				// stop: the bar empties R -> G
 				for (int n = 4; n >= 0; n--) { leds_bar(n, DUTY_MIN * 4); Delay_Ms(250); }
+				dose_log_end(LOG_STOPPED);
 				dose_stop(DOSE_OFF);
 				dose_print("stop");
 			} else dose_start();

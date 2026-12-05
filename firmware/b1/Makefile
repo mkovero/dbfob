@@ -1,5 +1,6 @@
 # dbfob firmware for the CH32L103 (rev B stick, hardware/b1). See ../README.md.
-# Port of rev A's firmware (../dbfob.c): the spot check and the dosimeter. The dose log is not in yet.
+# Port of rev A's firmware (../dbfob.c): the spot check, the dosimeter and its log (in the NFC tag;
+# printed at power-on, decoded by ../tools/tag_log.py).
 #   make         - compile (the DSP is ../src/dsp.c, shared with rev A and its host tests)
 #   make flash   - flash (CELL OUT). If the board is asleep, hold its button down: it then stays awake for
 #                  up to 5 s, and the programmer can only attach in that time. After power-on it is 3 s.
