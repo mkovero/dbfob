@@ -558,7 +558,7 @@ static void tag_url_test(void)
 	static const char abc[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 	uint32_t text = sizeof head - 1 + URL_TEST, payload = 1 + text, rec = 7 + payload;
 	uint8_t blk[16];
-	uint32_t pos = 0;                                         // byte in the message; block 1 is byte 0
+	uint32_t pos = 0, bad = 0;                                // byte in the message; block 1 is byte 0
 	int ok = 1;
 	tag_power(1);
 	for (uint32_t i = 0; i < 4 + rec + 1 && ok; i++) {
@@ -584,11 +584,14 @@ static void tag_url_test(void)
 		if (pos % 16 == 0 || i == 4 + rec) {
 			for (uint32_t j = pos % 16; j && j < 16; j++) blk[j] = 0;
 			ok &= tag_write(1 + (pos - 1) / 16, blk);
+			uint8_t back[16];                                     // read it back: is it really there?
+			ok &= tag_read(1 + (pos - 1) / 16, back);
+			for (int j = 0; j < 16; j++) bad += back[j] != blk[j];
 		}
 	}
 	tag_power(0);
-	printf("url test: %lu characters after '#', %lu bytes, blocks 1 to %lu, ok=%d\n", (unsigned long)URL_TEST,
-	       (unsigned long)pos, (unsigned long)(1 + (pos - 1) / 16), ok);
+	printf("url test: %lu characters after '#', %lu bytes, blocks 1 to %lu, ok=%d, bytes read back wrong=%lu\n",
+	       (unsigned long)URL_TEST, (unsigned long)pos, (unsigned long)(1 + (pos - 1) / 16), ok, (unsigned long)bad);
 }
 #endif
 
