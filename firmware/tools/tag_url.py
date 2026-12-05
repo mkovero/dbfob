@@ -15,7 +15,7 @@ The part after '#' (see docs/index.html, which draws it):
 import math, struct, sys
 
 ABC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
-PAGE = 'https://dbfob.mui.fi/'
+PAGE = 'https://fob.mui.fi/'
 
 
 def code(dba, overload=False):
