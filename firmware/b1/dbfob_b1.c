@@ -523,6 +523,31 @@ static int tag_write(int n, const uint8_t *blk)           // 1 if every byte was
 	return ok;
 }
 
+// Tag powered. A tag fresh from the factory has no capability container, and a phone then does
+// not take it for an NDEF tag at all: write E1 10 6D 00 (NTAG I2C plus 1k) into block 0 if it is
+// not there. Over I2C, block 0's byte 0 is the tag's I2C address (it always reads back as 04),
+// so it must be written as the address, or the tag moves to another one. Bytes 1-9 are the
+// serial number (read-only), 10-11 the static lock bits: if any is set, leave the block alone.
+static int tag_format(void)
+{
+	static const uint8_t cc[4] = { 0xE1, 0x10, 0x6D, 0x00 };
+	uint8_t blk[16];
+	if (!tag_read(0, blk)) return 0;
+	int same = 1;
+	for (int i = 0; i < 4; i++) same &= blk[12 + i] == cc[i];
+	if (same) return 1;
+	if (blk[10] || blk[11]) return 0;
+	blk[0] = TAG_ADDR << 1;
+	for (int i = 0; i < 4; i++) blk[12 + i] = cc[i];
+	i2c_start();
+	int ok = i2c_write(TAG_ADDR << 1) & i2c_write(0);
+	for (int i = 0; i < 16; i++) ok &= i2c_write(blk[i]);
+	i2c_stop();
+	Delay_Ms(10);
+	printf("tag: capability container written, ok=%d\n", ok);
+	return ok;
+}
+
 // Byte `at` of the message's fixed start, for a run of `samples`: the NDEF TLV with a three-byte
 // length, one URI record in long form (C1, type length 1, four-byte payload length, 'U'),
 // prefix 04 = "https://", the page's address, then format, period and how the run ended.
@@ -580,7 +605,7 @@ static int dose_log_start(void)                           // an empty run in the
 {
 	uint8_t blk[16];
 	tag_power(1);
-	int ok = 1;
+	int ok = tag_format();
 	for (uint32_t at = 0; at < (TAG_END_BLOCK - 1) * 16 && ok; at++) {
 		blk[at % 16] = at < TAG_FIRST ? tag_head(at, 0, END_RUNNING) : at < TAG_FIRST + TAG_MIN_SAMPLES ? '.' :
 		               at == TAG_FIRST + TAG_MIN_SAMPLES ? 0xFE : 0;
@@ -600,7 +625,7 @@ static void tag_demo(void)
 	uint32_t n = sizeof demo_run - 1;
 	_Static_assert(sizeof demo_run - 1 >= TAG_MIN_SAMPLES && sizeof demo_run - 1 <= TAG_MAX_SAMPLES, "demo run length");
 	tag_power(1);
-	int ok = 1;
+	int ok = tag_format();
 	for (uint32_t at = 0; at < (TAG_END_BLOCK - 1) * 16 && ok; at++) {
 		blk[at % 16] = at == TAG_HDR + 1 ? DEMO_PERIOD : at < TAG_FIRST ? tag_head(at, n, DEMO_END) :
 		               at < TAG_FIRST + n ? (uint8_t)demo_run[at - TAG_FIRST] : at == TAG_FIRST + n ? 0xFE : 0;
@@ -615,6 +640,9 @@ static void tag_url_dump(void)                            // at power-on: the ta
 {
 	uint8_t blk[16];
 	tag_power(1);
+	if (!tag_read(0, blk)) printf("tagurl: no tag\n");
+	else printf("tag block 0: serial %02x%02x%02x%02x%02x%02x%02x, lock %02x%02x, container %02x %02x %02x %02x\n", blk[0], blk[1],
+	            blk[2], blk[3], blk[4], blk[5], blk[6], blk[10], blk[11], blk[12], blk[13], blk[14], blk[15]);
 	if (!tag_read(1, blk)) printf("tagurl: no tag\n");
 	else if (blk[0] != 0x03 || blk[1] != 0xFF || blk[4] != 0xC1) printf("tagurl: no run in the tag\n");
 	else {
