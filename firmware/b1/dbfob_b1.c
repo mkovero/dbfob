@@ -505,7 +505,10 @@ static int rtc_start(void)
 	RCC->BDCTLR |= RCC_BDRST;                                 // also clears the backup registers
 	RCC->BDCTLR &= ~RCC_BDRST;
 	lsi_on();
-	RCC->BDCTLR = (RCC->BDCTLR & ~RCC_RTCSEL) | RCC_RTCSEL_LSI | RCC_RTCEN;
+	// Source first, enable in a second write, as WCH's library does: written together, the
+	// enable bit did not take on board 1 (BDCTLR read back 0x200, and the RTC stood still).
+	RCC->BDCTLR = (RCC->BDCTLR & ~RCC_RTCSEL) | RCC_RTCSEL_LSI;
+	RCC->BDCTLR |= RCC_RTCEN;
 	rtc_sync();
 	rtc_prescale(40);
 	// Timed waits here, on the core clock: 200 counts take 0.2 s, longer than SPIN lasts (the first
