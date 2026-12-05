@@ -500,6 +500,7 @@ static void rtc_prescale(uint32_t div)                    // counter = 0, counti
 // is measured first: 200 counts of LSI / 40 against the core clock. 0 if it does not run.
 static int rtc_start(void)
 {
+	lsi_hz = 0;
 	bkp_open();
 	RCC->BDCTLR |= RCC_BDRST;                                 // also clears the backup registers
 	RCC->BDCTLR &= ~RCC_BDRST;
@@ -507,15 +508,25 @@ static int rtc_start(void)
 	RCC->BDCTLR = (RCC->BDCTLR & ~RCC_RTCSEL) | RCC_RTCSEL_LSI | RCC_RTCEN;
 	rtc_sync();
 	rtc_prescale(40);
+	// Timed waits here, on the core clock: 200 counts take 0.2 s, longer than SPIN lasts (the first
+	// version gave up before the counter got there).
 	uint16_t c = RTC->CNTL, c0;
-	for (int i = 0; i < 3; i++) { SPIN(RTC->CNTL == c); c = RTC->CNTL; }   // let the new prescaler take
-	c0 = c;
 	uint32_t t0 = ticks();
-	SPIN((uint16_t)(RTC->CNTL - c0) < 200);
+	for (int i = 0; i < 3; i++) {                             // let the new prescaler take
+		while (RTC->CNTL == c && ticks() - t0 < FUNCONF_SYSTEM_CORE_CLOCK / 2);
+		c = RTC->CNTL;
+	}
+	c0 = c;
+	t0 = ticks();
+	while ((uint16_t)(RTC->CNTL - c0) < 200 && ticks() - t0 < FUNCONF_SYSTEM_CORE_CLOCK * 2);
 	uint32_t cycles = ticks() - t0;
-	if ((uint16_t)(RTC->CNTL - c0) < 200 || !cycles) return 0;
-	lsi_hz = (uint32_t)((uint64_t)40 * 200 * FUNCONF_SYSTEM_CORE_CLOCK / cycles);
-	if (lsi_hz < 10000 || lsi_hz > 500000) return 0;
+	uint16_t got = (uint16_t)(RTC->CNTL - c0);
+	if (got >= 200) lsi_hz = (uint32_t)((uint64_t)40 * got * FUNCONF_SYSTEM_CORE_CLOCK / cycles);
+	if (got < 200 || lsi_hz < 10000 || lsi_hz > 500000) {
+		printf("dose rtc: counts=%u cycles=%lu BDCTLR=%lx RSTSCKR=%lx CTLRL=%x\n", got, (unsigned long)cycles,
+		       (unsigned long)RCC->BDCTLR, (unsigned long)RCC->RSTSCKR, RTC->CTLRL);
+		return 0;
+	}
 	rtc_prescale(lsi_hz);
 	return 1;
 }
