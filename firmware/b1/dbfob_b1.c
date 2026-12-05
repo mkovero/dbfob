@@ -423,27 +423,37 @@ static void spot_check(void)
 }
 
 // ---- dose log in the tag ---------------------------------------------------------------------
-// The last run is kept in the NFC tag's EEPROM, after the NDEF message (blocks 1-2, the URL a
-// phone opens): blocks 3 to 0x37, 848 bytes. It survives taking the cell out, and a phone can
-// read it as raw tag memory with the cell dead. A phone's NDEF reader does not see it: the
-// message's terminator comes before it. On the bench the fob prints it at power-on
-// (`taglog` lines; tools/tag_log.py decodes them). Layout as rev A's flash log, little endian:
-//   0x00 u16 DOSE_LOG_MAGIC   0x02 u16 CAL_DB_Q8   0x04 u32 period in ms
-//   0x08 u16 1                0x0A u16 sample ms   0x0C... one byte per sample:
-//   1-250 = dBA (code / 2 + 20, 0.5 dB steps), 0 = invalid, 0xFB = the next sample overloaded
-//   (its level follows and is a lower bound), 0xFC = low battery (not written yet on B1),
-//   0xFD = stopped, 0xFE = auto-off, 0xFF = not written.
-// The tag is powered from PB14 only while it is read or written. A sample rewrites one 16-byte
-// block (4.5 ms in the EEPROM), so a block is written 16 times a run: no concern at 500k cycles.
+// The run is kept in the NFC tag as the address the tag hands to a phone:
+//   https://mkovero.github.io/dbfob/#A<period><end><one character per sample>
+// so a tap opens a page that draws the night (docs/index.html), with no app, and with the cell
+// dead. What follows the '#' never leaves the phone. The characters are base64url digits:
+//   A         format
+//   period    in units of 10 s
+//   end       A running, B stopped, C auto-off, D low battery (not written yet on B1)
+//   samples   0 = invalid, 1..62 = 37 + n dBA (1 = 38 or less), 63 = 100 dBA or more, or overload
+// The message is one NDEF URI record in long form, so its two length fields sit at fixed places
+// in block 1. A sample rewrites one 16-byte block (4.5 ms in the EEPROM). The lengths are brought
+// up to date every TAG_LEN_EVERY samples and at the end, which keeps block 1 at about 75 writes a
+// night (the EEPROM is good for 500k); a tap during a run shows it up to the last update.
+// The tag is powered from PB14 only while it is read or written. On the bench the fob prints
+// the address at power-on (`tagurl` line; tools/tag_url.py decodes it).
 #define TAG_ADDR          0x55           // NT3H2111 factory I2C address
-#define TAG_LOG_BLOCK     3
-#define TAG_LOG_END       0x38           // first block past the log (0x38 holds the dynamic lock bytes)
-#define DOSE_LOG_SIZE     ((TAG_LOG_END - TAG_LOG_BLOCK) * 16)
-#define DOSE_LOG_MAGIC    0xDB01
-#define DOSE_LOG_HDR      12
-#define LOG_OVERLOAD      0xFB
-#define LOG_STOPPED       0xFD
-#define LOG_AUTO_OFF      0xFE
+#define TAG_END_BLOCK     0x38           // first block past the user memory used (0x38 holds the dynamic lock bytes)
+#define TAG_URL           "mkovero.github.io/dbfob/#"       // after "https://"
+#define TAG_HDR           (12 + sizeof TAG_URL - 1)        // message bytes before the 'A'
+#define TAG_FIRST         (TAG_HDR + 3)                     // message offset of the first sample
+#define TAG_MAX_SAMPLES   830            // the capability container declares 872 bytes
+#define TAG_LEN_EVERY     10
+// The three-byte length form is only valid from 255 up, so a shorter run is padded to this many
+// samples with '.', which the page takes as "not written".
+#define TAG_MIN_SAMPLES   219
+#define END_RUNNING       0
+#define END_STOPPED       1
+#define END_AUTO_OFF      2
+#if DOSE_PERIOD_S % 10 || DOSE_PERIOD_S < 10 || DOSE_PERIOD_S > 630
+#error "the tag's address gives the period in units of 10 s, in one digit"
+#endif
+static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 // I2C by hand on PB10 (SCL) / PB11 (SDA), open drain; the board's pull-ups go to the tag's supply.
 // As in firmware/b1-test, which formatted the tag.
@@ -502,7 +512,7 @@ static int tag_read(int n, uint8_t *blk)                  // 1 if the tag answer
 
 static int tag_write(int n, const uint8_t *blk)           // 1 if every byte was ACKed
 {
-	if (n < 1 || n >= TAG_LOG_END) return 0;                  // never block 0 (address, serial, lock bits) or the lock bytes
+	if (n < 1 || n >= TAG_END_BLOCK) return 0;                // never block 0 (address, serial, lock bits) or the lock bytes
 	i2c_start();
 	int ok = i2c_write(TAG_ADDR << 1) & i2c_write(n);
 	for (int i = 0; i < 16; i++) ok &= i2c_write(blk[i]);
@@ -511,125 +521,88 @@ static int tag_write(int n, const uint8_t *blk)           // 1 if every byte was
 	return ok;
 }
 
-// Tag powered: put n bytes at log position pos. Reads each block back first, since nothing of
-// the log is kept in RAM across the wakes.
-static int tag_log_put(uint32_t pos, const uint8_t *b, int n)
+// Byte `at` of the message's fixed start, for a run of `samples`: the NDEF TLV with a three-byte
+// length, one URI record in long form (C1, type length 1, four-byte payload length, 'U'),
+// prefix 04 = "https://", the page's address, then format, period and how the run ended.
+static uint8_t tag_head(uint32_t at, uint32_t samples, int end)
+{
+	if (samples < TAG_MIN_SAMPLES) samples = TAG_MIN_SAMPLES;
+	uint32_t payload = 1 + sizeof TAG_URL - 1 + 3 + samples, rec = 7 + payload;
+	switch (at) {
+	case 0: return 0x03;
+	case 1: return 0xFF;
+	case 2: return (uint8_t)(rec >> 8);
+	case 3: return (uint8_t)rec;
+	case 4: return 0xC1;
+	case 5: return 1;
+	case 6: case 7: return 0;
+	case 8: return (uint8_t)(payload >> 8);
+	case 9: return (uint8_t)payload;
+	case 10: return 'U';
+	case 11: return 0x04;
+	}
+	if (at < TAG_HDR) return TAG_URL[at - 12];
+	if (at == TAG_HDR) return 'A';
+	if (at == TAG_HDR + 1) return b64[DOSE_PERIOD_S / 10];
+	return b64[end];
+}
+
+// Tag powered: change message bytes [at, at + n) to b, block by block. Each block is read back
+// first, since nothing of the log is kept in RAM across the wakes.
+static int tag_put(uint32_t at, const uint8_t *b, uint32_t n)
 {
 	uint8_t blk[16];
 	int ok = 1;
-	while (n > 0 && pos < DOSE_LOG_SIZE) {
-		int block = TAG_LOG_BLOCK + pos / 16;
+	while (n && ok) {
+		int block = 1 + at / 16;
 		ok &= tag_read(block, blk);
-		if (!ok) break;
-		for (; n > 0 && TAG_LOG_BLOCK + (int)(pos / 16) == block; n--, pos++) blk[pos % 16] = *b++;
-		ok &= tag_write(block, blk);
-	}
-	return ok;
-}
-
-// The NDEF message in blocks 1 and 2, as firmware/b1-test wrote it: TLV 03, length 29; one URI
-// record (D1 01 19 55), prefix 04 = "https://", then the address; FE ends it.
-static const uint8_t tag_ndef[32] = {
-	0x03, 0x1d, 0xd1, 0x01, 0x19, 0x55, 0x04,
-	'g','i','t','h','u','b','.','c','o','m','/','m','k','o','v','e','r','o','/','d','b','f','o','b',
-	0xfe };
-
-static int tag_ndef_restore(void)                         // tag powered; writes only what differs
-{
-	uint8_t blk[16];
-	int ok = 1;
-	for (int n = 1; n <= 2 && ok; n++) {
-		const uint8_t *want = tag_ndef + (n - 1) * 16;
-		ok &= tag_read(n, blk);
 		int same = 1;
-		for (int i = 0; i < 16; i++) same &= blk[i] == want[i];
-		if (ok && !same) ok &= tag_write(n, want);
+		for (; n && 1 + (int)(at / 16) == block; n--, at++) { same &= blk[at % 16] == *b; blk[at % 16] = *b++; }
+		if (ok && !same) ok &= tag_write(block, blk);            // an unchanged block costs no write cycle
 	}
 	return ok;
 }
 
-#ifdef URL_TEST
-// Bench test (make URLTEST=1): does a phone open a URL as long as a night's log would make it?
-// Writes the repository's URL plus '#' and URL_TEST characters over the whole tag, log included.
-// The next dosimeter run puts the short URL back.
-static void tag_url_test(void)
+// Tag powered: the lengths for `samples`, how the run ended, and the terminator after the message
+static int tag_close(uint32_t samples, int end)
 {
-	static const char head[] = "github.com/mkovero/dbfob#";
-	static const char abc[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-	uint32_t text = sizeof head - 1 + URL_TEST, payload = 1 + text, rec = 7 + payload;
+	uint8_t b[4] = { tag_head(2, samples, end), tag_head(3, samples, end), tag_head(8, samples, end),
+	                 tag_head(9, samples, end) };
+	uint8_t e = b64[end], fe = 0xFE;
+	uint32_t last = samples < TAG_MIN_SAMPLES ? TAG_MIN_SAMPLES : samples;
+	return tag_put(TAG_FIRST + last, &fe, 1) & tag_put(TAG_HDR + 2, &e, 1) & tag_put(8, b + 2, 2) &
+	       tag_put(2, b, 2);                                  // the outer length last: the message is whole by then
+}
+
+static int dose_log_start(void)                           // an empty run in the tag; the rest zeroed
+{
 	uint8_t blk[16];
-	uint32_t pos = 0, bad = 0;                                // byte in the message; block 1 is byte 0
+	tag_power(1);
 	int ok = 1;
-	tag_power(1);
-	for (uint32_t i = 0; i < 4 + rec + 1 && ok; i++) {
-		uint8_t b;
-		if (i == 0) b = 0x03;                                 // NDEF TLV, three-byte length
-		else if (i == 1) b = 0xFF;
-		else if (i == 2) b = (uint8_t)(rec >> 8);
-		else if (i == 3) b = (uint8_t)rec;
-		else if (i == 4) b = 0xC1;                            // one record, long form, well-known type
-		else if (i == 5) b = 1;                               // type length
-		else if (i == 6 || i == 7) b = 0;                     // payload length, 4 bytes
-		else if (i == 8) b = (uint8_t)(payload >> 8);
-		else if (i == 9) b = (uint8_t)payload;
-		else if (i == 10) b = 'U';
-		else if (i == 11) b = 0x04;                           // "https://"
-		else if (i < 12 + sizeof head - 1) b = head[i - 12];
-		else if (i < 4 + rec) {
-			uint32_t k = i - 12 - (sizeof head - 1);
-			b = k >= URL_TEST - 3 ? "END"[k - (URL_TEST - 3)] : abc[k % 64];
-		} else b = 0xFE;
-		blk[pos % 16] = b;
-		pos++;
-		if (pos % 16 == 0 || i == 4 + rec) {
-			for (uint32_t j = pos % 16; j && j < 16; j++) blk[j] = 0;
-			ok &= tag_write(1 + (pos - 1) / 16, blk);
-			uint8_t back[16];                                     // read it back: is it really there?
-			ok &= tag_read(1 + (pos - 1) / 16, back);
-			for (int j = 0; j < 16; j++) bad += back[j] != blk[j];
-		}
+	for (uint32_t at = 0; at < (TAG_END_BLOCK - 1) * 16 && ok; at++) {
+		blk[at % 16] = at < TAG_FIRST ? tag_head(at, 0, END_RUNNING) : at < TAG_FIRST + TAG_MIN_SAMPLES ? '.' :
+		               at == TAG_FIRST + TAG_MIN_SAMPLES ? 0xFE : 0;
+		if (at % 16 == 15) ok &= tag_write(1 + at / 16, blk);
 	}
-	tag_power(0);
-	printf("url test: %lu characters after '#', %lu bytes, blocks 1 to %lu, ok=%d, bytes read back wrong=%lu\n",
-	       (unsigned long)URL_TEST, (unsigned long)pos, (unsigned long)(1 + (pos - 1) / 16), ok, (unsigned long)bad);
-}
-#endif
-
-static int dose_log_start(void)                           // clears the log and writes its header
-{
-	uint8_t blk[16];
-	for (int i = 0; i < 16; i++) blk[i] = 0xFF;
-	tag_power(1);
-	int ok = tag_ndef_restore();
-	for (int n = TAG_LOG_BLOCK + 1; n < TAG_LOG_END && ok; n++) ok &= tag_write(n, blk);
-	uint32_t period_ms = DOSE_PERIOD_S * 1000UL;
-	blk[0] = (uint8_t)DOSE_LOG_MAGIC; blk[1] = DOSE_LOG_MAGIC >> 8;
-	blk[2] = (uint8_t)CAL_DB_Q8; blk[3] = (uint8_t)(CAL_DB_Q8 >> 8);
-	blk[4] = (uint8_t)period_ms; blk[5] = (uint8_t)(period_ms >> 8);
-	blk[6] = (uint8_t)(period_ms >> 16); blk[7] = (uint8_t)(period_ms >> 24);
-	blk[8] = 1; blk[9] = 0;
-	blk[10] = (uint8_t)DOSE_SAMPLE_MS; blk[11] = DOSE_SAMPLE_MS >> 8;
-	if (ok) ok &= tag_write(TAG_LOG_BLOCK, blk);
 	tag_power(0);
 	return ok;
 }
 
-static void tag_log_dump(void)                            // at power-on: the last run, as text
+static void tag_url_dump(void)                            // at power-on: the tag's address, as text
 {
 	uint8_t blk[16];
 	tag_power(1);
-	if (!tag_read(TAG_LOG_BLOCK, blk)) printf("taglog: no tag\n");
-	else if (blk[0] != (uint8_t)DOSE_LOG_MAGIC || blk[1] != DOSE_LOG_MAGIC >> 8) printf("taglog: empty\n");
-	else for (int n = TAG_LOG_BLOCK; n < TAG_LOG_END; n++) {
-		if (!tag_read(n, blk)) { printf("taglog: read failed at block %d\n", n); break; }
-		int used = 0;
-		for (int i = 0; i < 16; i++) used |= blk[i] != 0xFF;
-		if (!used) break;                                     // the rest was never written
-		printf("taglog %02x:", n);
-		for (int i = 0; i < 16; i++) printf(" %02x", blk[i]);
+	if (!tag_read(1, blk)) printf("tagurl: no tag\n");
+	else if (blk[0] != 0x03 || blk[1] != 0xFF || blk[4] != 0xC1) printf("tagurl: no run in the tag\n");
+	else {
+		uint32_t end = 4 + ((uint32_t)blk[2] << 8 | blk[3]);      // message offset past the record
+		printf("tagurl https://");
+		for (uint32_t at = 12; at < end && at < (TAG_END_BLOCK - 1) * 16; at++) {
+			if (at % 16 == 0 && !tag_read(1 + at / 16, blk)) { printf(" (read failed)"); break; }
+			printf("%c", blk[at % 16]);
+		}
 		printf("\n");
 	}
-	printf("taglog end\n");
 	tag_power(0);
 }
 
@@ -650,7 +623,7 @@ static struct {
 	uint64_t sum_ms;                                          // sum of the valid samples' mean squares
 	uint32_t stopped_s;                                       // elapsed time, once stopped
 	uint16_t next;                                            // the next sample is due at next * DOSE_PERIOD_S
-	uint16_t log_pos;                                         // next free byte of the log; 0 = no log (the tag did not answer)
+	uint16_t logged;                                          // samples in the tag + 1; 0 = no log (the tag did not answer)
 } dose;
 static uint32_t lsi_hz;                                       // printed
 
@@ -671,7 +644,7 @@ static void dose_save(void)
 	BKP->DATAR4 = (uint16_t)dose.sum_ms; BKP->DATAR5 = (uint16_t)(dose.sum_ms >> 16);
 	BKP->DATAR6 = (uint16_t)(dose.sum_ms >> 32); BKP->DATAR7 = (uint16_t)(dose.sum_ms >> 48);
 	// registers 8 and 9: the log position while it runs, the elapsed time once stopped
-	if (dose.state == DOSE_ON) BKP->DATAR8 = dose.log_pos;
+	if (dose.state == DOSE_ON) BKP->DATAR8 = dose.logged;
 	else { BKP->DATAR8 = (uint16_t)dose.stopped_s; BKP->DATAR9 = (uint16_t)(dose.stopped_s >> 16); }
 	BKP->DATAR10 = dose.next;
 }
@@ -765,7 +738,7 @@ static void dose_load(void)
 	dose.sum_ms = (uint64_t)BKP->DATAR4 | (uint64_t)BKP->DATAR5 << 16 | (uint64_t)BKP->DATAR6 << 32 |
 	              (uint64_t)BKP->DATAR7 << 48;
 	dose.next = BKP->DATAR10;
-	if (dose.state == DOSE_ON) { dose.log_pos = BKP->DATAR8; lsi_on(); rtc_sync(); }
+	if (dose.state == DOSE_ON) { dose.logged = BKP->DATAR8; lsi_on(); rtc_sync(); }
 	else dose.stopped_s = (uint32_t)BKP->DATAR8 | (uint32_t)BKP->DATAR9 << 16;
 }
 
@@ -823,33 +796,42 @@ static void dose_stop(int state)
 	rtc_stop();
 }
 
-static void dose_log_bytes(const uint8_t *b, int n)
+// One sample into the tag. The lengths follow every TAG_LEN_EVERY samples.
+static void dose_log_sample(const reading_t *r)
 {
-	if (!dose.log_pos || dose.log_pos + n > DOSE_LOG_SIZE) return;   // no log, or full (13.9 h at one a minute)
+	if (!dose.logged || dose.logged > TAG_MAX_SAMPLES) return;   // no log, or full (13.8 h at one a minute)
+	uint32_t n = dose.logged - 1;
+	int32_t v = 0;                                            // invalid
+	if (!r->invalid && r->dba != INT32_MIN) {
+		v = ((r->dba + 128) >> 8) - 37;                          // whole dBA, rounded
+		v = r->overload || v > 63 ? 63 : v < 1 ? 1 : v;
+	}
+	uint8_t c = b64[v];
 	tag_power(1);
-	int ok = tag_log_put(dose.log_pos, b, n);
+	int ok = tag_put(TAG_FIRST + n, &c, 1);
+	if (ok && (n + 1) % TAG_LEN_EVERY == 0) ok &= tag_close(n + 1, END_RUNNING);
 	tag_power(0);
-	if (ok) dose.log_pos += n;
-	else printf("taglog: write failed at %u\n", dose.log_pos);
+	if (ok) dose.logged++;
+	else printf("tag: write failed at sample %lu\n", (unsigned long)n);
 }
 
-static void dose_log_end(uint8_t marker) { dose_log_bytes(&marker, 1); }
+static void dose_log_end(int end)
+{
+	if (!dose.logged) return;
+	tag_power(1);
+	if (!tag_close(dose.logged - 1, end)) printf("tag: closing the log failed\n");
+	tag_power(0);
+}
 
 static void dose_sample(void)
 {
 	reading_t r = measure("dose_sample", DOSE_SAMPLE_MS, 0, 0);
-	uint8_t code[2] = { LOG_OVERLOAD, 0 };
-	if (!r.invalid && r.dba != INT32_MIN) {
-		int32_t c = (r.dba - 20 * 256 + 64) >> 7;                // (dBA - 20) * 2, rounded
-		code[1] = c < 1 ? 1 : c > 250 ? 250 : (uint8_t)c;
-	}
-	if (code[1] && r.overload) dose_log_bytes(code, 2);
-	else dose_log_bytes(code + 1, 1);
+	dose_log_sample(&r);
 	dose.samples++;
 	if (!r.invalid) { dose.sum_ms += r.ms; dose.valid++; }
 	dose.next++;
 	dose_save();
-	if (dose_elapsed_s() >= DOSE_MAX_S) { dose_log_end(LOG_AUTO_OFF); dose_stop(DOSE_DONE); dose_print("auto_off"); }   // kept: a click still shows it
+	if (dose_elapsed_s() >= DOSE_MAX_S) { dose_log_end(END_AUTO_OFF); dose_stop(DOSE_DONE); dose_print("auto_off"); }   // kept: a click still shows it
 }
 
 static void wait_release(void);
@@ -860,8 +842,8 @@ static void dose_start(void)
 	printf("dose rtc ok=%d lsi_hz=%lu\n", ok, (unsigned long)lsi_hz);
 	if (!ok) { rtc_stop(); dose.state = DOSE_OFF; show_invalid(DUTY_MAX); return; }
 	dose = (typeof(dose)){ .state = DOSE_ON };
-	dose.log_pos = dose_log_start() ? DOSE_LOG_HDR : 0;
-	if (!dose.log_pos) printf("taglog: no tag, this run is not logged\n");
+	dose.logged = dose_log_start() ? 1 : 0;
+	if (!dose.logged) printf("tag: no answer, this run is not logged\n");
 	dose_save();
 	for (int i = 0; i < 2; i++) { leds_bar(0, 0); Delay_Ms(150); leds_bar(4, DUTY_MIN * 4); Delay_Ms(150); }
 	leds_bar(0, 0);
@@ -1042,10 +1024,7 @@ int main(void)
 		// Stay awake 3 s after power-on so a programmer can attach before the first Standby.
 		for (int i = 0; i < 4; i++) { led_set(i, DUTY_SWEEP); Delay_Ms(750); }
 		led_set(LED_NONE, 0);
-		tag_log_dump();
-#ifdef URL_TEST
-		tag_url_test();
-#endif
+		tag_url_dump();
 	}
 	for (;;) {
 		// Normally one pass: Standby does not return, and its wake starts main() again with
@@ -1069,7 +1048,7 @@ int main(void)
 			if (dose.state == DOSE_ON) {
 				// stop: the bar empties R -> G
 				for (int n = 4; n >= 0; n--) { leds_bar(n, DUTY_MIN * 4); Delay_Ms(250); }
-				dose_log_end(LOG_STOPPED);
+				dose_log_end(END_STOPPED);
 				dose_stop(DOSE_OFF);
 				dose_print("stop");
 			} else dose_start();

@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>dbfob: your night</title>
+<style>
+  :root {
+    --bg: #fbfaf7; --fg: #1c1b19; --dim: #6b6862; --line: #d9d5cc; --card: #ffffff;
+    --level: #2b2a27; --dose: #1f5fbf;
+    --green: #dff1dc; --yellow: #fbf2c4; --orange: #fde2c8; --red: #f9d3d3;
+    --ok: #2f7d32; --warn: #a66a00; --bad: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151514; --fg: #ece9e2; --dim: #9c988f; --line: #3a3833; --card: #1e1d1b;
+      --level: #ece9e2; --dose: #7fb0ff;
+      --green: #1f3320; --yellow: #3a3413; --orange: #40290f; --red: #451c1c;
+      --ok: #7fd083; --warn: #f0b84a; --bad: #ff8a80;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 1.15rem; margin: 0 0 2px; letter-spacing: .01em; }
+  .sub { color: var(--dim); font-size: .9rem; margin: 0 0 18px; }
+  .verdict { font-size: 1.5rem; font-weight: 650; line-height: 1.2; margin: 0 0 4px; text-wrap: balance; }
+  .verdict.ok { color: var(--ok); } .verdict.warn { color: var(--warn); } .verdict.bad { color: var(--bad); }
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin: 18px 0; }
+  .fact { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .fact b { display: block; font-size: 1.3rem; font-variant-numeric: tabular-nums; }
+  .fact span { color: var(--dim); font-size: .8rem; }
+  figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 6px 6px; }
+  svg { display: block; width: 100%; height: auto; }
+  svg text { fill: var(--dim); font: 11px system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+  figcaption { color: var(--dim); font-size: .8rem; padding: 6px 8px 4px; }
+  .key i { display: inline-block; width: 18px; height: 0; vertical-align: middle; margin: 0 4px 0 10px; border-top: 2px solid; }
+  .key i:first-child { margin-left: 0; }
+  p.note { color: var(--dim); font-size: .85rem; margin: 16px 0 0; }
+  a { color: inherit; }
+  code { font-size: .85em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>dbfob</h1>
+  <p class="sub" id="sub">A keyring sound-level indicator. This page draws what the fob's tag holds.</p>
+  <div id="out"></div>
+  <p class="note">Nothing leaves your phone: the readings are in the part of the address after <code>#</code>, which a
+    browser never sends to a server, and this page loads nothing else. The fob is a hobby device, not a certified
+    dosimeter: treat the numbers as an indication.
+    <a href="https://github.com/mkovero/dbfob">About the project</a>.</p>
+</main>
+<script>
+'use strict';
+// The fragment, written by the fob into its NFC tag (firmware/b1/dbfob_b1.c):
+//   A   format
+//   p   sample period in units of 10 s (base64url digit, 1..63)
+//   e   how the run ended: A running, B stopped, C auto-off at 12 h, D low battery
+//   ... one base64url digit per sample: 0 = invalid, 1..62 = 37 + n dBA (1 = 38 or less),
+//       63 = 100 dBA or more, or the mic overloaded. Anything else ('.') = not written yet:
+//       the fob pads a short run with '.' (the tag's length field needs at least 255 bytes).
+const ABC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const PLUG_DB = 12, CRIT = 85, DAY_S = 8 * 3600;
+const ENDS = ['still running when read', 'stopped by hand', 'stopped by itself after 12 h', 'stopped: cell low'];
+
+function decode(frag) {
+  if (frag.length < 3 || frag[0] !== 'A') return null;
+  const p = ABC.indexOf(frag[1]), e = ABC.indexOf(frag[2]);
+  if (p < 1 || e < 0) return null;
+  const levels = [];
+  for (const c of frag.slice(3)) {
+    const v = ABC.indexOf(c);
+    if (v < 0) break;
+    levels.push(v === 0 ? null : 37 + v);
+  }
+  return { period: p * 10, end: ENDS[e] || 'ended', levels };
+}
+
+function stats(run) {
+  const valid = run.levels.filter(l => l !== null);
+  const s = { n: run.levels.length, valid: valid.length, seconds: run.levels.length * run.period };
+  if (!valid.length) return s;
+  const mean = valid.reduce((a, l) => a + 10 ** (l / 10), 0) / valid.length;
+  s.laeq = 10 * Math.log10(mean);
+  s.max = Math.max(...valid);
+  s.top = valid.filter(l => l >= 100).length;
+  s.dose = 100 * 10 ** ((s.laeq - CRIT) / 10) * s.seconds / DAY_S;
+  s.plug = 100 * 10 ** ((s.laeq - PLUG_DB - CRIT) / 10) * s.seconds / DAY_S;
+  return s;
+}
+
+const hm = s => { const m = Math.round(s / 60); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0'); };
+const pct = d => d < 10 ? d.toFixed(1) : d.toFixed(0);
+const el = (tag, attrs, text) => {
+  const n = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  if (text !== undefined) n.textContent = text;
+  return n;
+};
+
+function chart(run, st) {
+  const W = 420, H = 280, L = 28, R = 40, T = 10, B = 24;
+  const hours = st.seconds / 3600;
+  const xstep = hours <= 0.5 ? 0.1 : hours <= 3 ? 0.5 : hours <= 12 ? 1 : 2;
+  const xmax = Math.max(xstep, Math.ceil(hours / xstep - 1e-6) * xstep);
+  const ymin = 40, ymax = 100;
+  const x = h => L + (W - L - R) * h / xmax;
+  const y = db => T + (H - T - B) * (ymax - Math.min(Math.max(db, ymin), ymax)) / (ymax - ymin);
+  const dstep = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2500].find(s => 4 * s >= st.dose) || 5000;
+  const dmax = 4 * dstep, yd = d => T + (H - T - B) * (1 - Math.min(d, dmax) / dmax);
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img',
+    'aria-label': 'Sound level in dBA and running noise dose over the run' });
+  for (const [lo, hi, c] of [[40, 84, 'green'], [84, 91, 'yellow'], [91, 97, 'orange'], [97, 100, 'red']])
+    svg.append(el('rect', { x: L, y: y(hi), width: W - L - R, height: y(lo) - y(hi), fill: `var(--${c})` }));
+  for (let db = ymin; db <= ymax; db += 10) {
+    svg.append(el('line', { x1: L, x2: W - R, y1: y(db), y2: y(db), stroke: 'var(--line)', 'stroke-width': .6 }));
+    svg.append(el('text', { x: L - 5, y: y(db) + 4, 'text-anchor': 'end' }, db));
+  }
+  for (let i = 0; i * xstep <= xmax + 1e-6; i++)
+    svg.append(el('text', { x: x(i * xstep), y: H - B + 15, 'text-anchor': 'middle' },
+      xstep < 0.5 ? Math.round(i * xstep * 60) + (i ? '' : ' min') : (i * xstep) + (i ? '' : ' h')));
+  for (let i = 0; i <= 4; i++)
+    svg.append(el('text', { x: W - R + 5, y: yd(dstep * i) + 4, style: 'fill:var(--dose)' }, dstep * i + ' %'));
+  if (dmax >= 100) svg.append(el('line', { x1: L, x2: W - R, y1: yd(100), y2: yd(100), stroke: 'var(--dose)',
+    'stroke-width': .8, 'stroke-dasharray': '5,4' }));
+  let pts = [];
+  const flush = () => { if (pts.length) svg.append(el(pts.length > 1 ? 'polyline' : 'circle', pts.length > 1
+    ? { points: pts.join(' '), fill: 'none', stroke: 'var(--level)', 'stroke-width': 1.2, 'stroke-linejoin': 'round' }
+    : { cx: pts[0].split(',')[0], cy: pts[0].split(',')[1], r: 1.5, fill: 'var(--level)' })); pts = []; };
+  run.levels.forEach((l, i) => l === null ? flush() : pts.push(`${x((i + .5) * run.period / 3600).toFixed(1)},${y(l).toFixed(1)}`));
+  flush();
+  for (const [off, dash] of [[0, ''], [PLUG_DB, '6,3']]) {
+    let sum = 0;
+    const p = run.levels.map((l, i) => {
+      if (l !== null) sum += 100 * 10 ** ((l - off - CRIT) / 10) * run.period / DAY_S;
+      return `${x((i + 1) * run.period / 3600).toFixed(1)},${yd(sum).toFixed(1)}`;
+    });
+    svg.append(el('polyline', { points: `${x(0)},${yd(0)} ` + p.join(' '), fill: 'none', stroke: 'var(--dose)',
+      'stroke-width': 2, 'stroke-dasharray': dash }));
+  }
+  run.levels.forEach((l, i) => { if (l !== null && l >= 100)
+    svg.append(el('circle', { cx: x((i + .5) * run.period / 3600), cy: y(100), r: 3, fill: 'var(--bad)' })); });
+  return svg;
+}
+
+function show() {
+  const out = document.getElementById('out');
+  out.textContent = '';
+  const add = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text; out.append(n); return n; };
+  const frag = decodeURIComponent(location.hash.slice(1));
+  if (!frag) { add('p', '', 'Tap the fob with a phone after a dosimeter run to see the night here.'); return; }
+  const run = decode(frag);
+  if (!run) { add('p', '', 'This address does not hold a run this page can read. The fob may be newer than the page.'); return; }
+  const st = stats(run);
+  if (!st.valid) { add('p', '', st.n ? 'The run holds no valid readings.' : 'The run has no samples yet. Tap again in a few minutes.'); return; }
+  document.getElementById('sub').textContent = `A run of ${hm(st.seconds)}, ${run.end}.`;
+  const cls = st.dose >= 100 ? 'bad' : st.dose >= 50 ? 'warn' : 'ok';
+  add('p', 'verdict ' + cls, `${pct(st.dose)} % of a day's noise allowance`);
+  add('p', 'sub', st.dose >= 100
+    ? `Over the limit for bare ears. With earplugs (${PLUG_DB} dB) it would have been ${pct(st.plug)} %.`
+    : `Bare ears. With earplugs (${PLUG_DB} dB): ${pct(st.plug)} %.`);
+  const facts = add('div', 'facts');
+  for (const [v, k] of [[st.laeq.toFixed(0) + ' dBA', 'average level'], [(st.max >= 100 ? '100+' : st.max) + ' dBA', 'loudest minute sampled'],
+                        [hm(st.seconds), 'measured'], [st.valid + (st.valid < st.n ? ' of ' + st.n : ''), 'samples']]) {
+    const f = document.createElement('div'); f.className = 'fact';
+    const b = document.createElement('b'); b.textContent = v;
+    const s = document.createElement('span'); s.textContent = k;
+    f.append(b, s); facts.append(f);
+  }
+  const fig = add('figure');
+  fig.append(chart(run, st));
+  const cap = document.createElement('figcaption'); cap.className = 'key';
+  cap.innerHTML = '<i style="border-color:var(--level)"></i>level, dBA (left)' +
+    '<i style="border-color:var(--dose)"></i>dose so far, bare ears (right)' +
+    '<i style="border-color:var(--dose);border-top-style:dashed"></i>with earplugs';
+  fig.append(cap);
+  add('p', 'note', `One ${run.period >= 60 ? 'second' : 'short sample'} is measured every ${run.period} s and stands for the whole interval. ` +
+    `The allowance is the NIOSH one: 85 dBA for 8 hours is 100 %, and every 3 dB more halves the time.` +
+    (st.top ? ` ${st.top} sample${st.top > 1 ? 's' : ''} read 100 dBA or more (red dots): those are lower bounds, so the true dose is higher.` : ''));
+}
+addEventListener('hashchange', show);
+show();
+</script>
+</body>
+</html>

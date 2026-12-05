@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Turn a dosimeter log into the address the rev B fob puts in its NFC tag, or back.
+
+    python3 tools/tag_url.py dose.bin          # a log in rev A's layout -> the address
+    python3 tools/tag_url.py 'https://...#A..' [--all]   # an address -> the run's summary (and every sample)
+
+The fob prints its tag's address at power-on (`tagurl` line): `make flash PRINTF=debug && make monitor` in b1/.
+Opening the address in a browser draws the same run.
+
+The part after '#' (see docs/index.html, which draws it):
+  A, the period in units of 10 s, how the run ended (A running, B stopped, C auto-off, D low
+  battery), then one base64url digit per sample: 0 invalid, 1..62 = 37 + n dBA, 63 = 100 dBA or
+  more, or overloaded.
+"""
+import math, struct, sys
+
+ABC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+PAGE = 'https://mkovero.github.io/dbfob/'
+
+
+def code(dba, overload=False):
+    if dba is None:
+        return 0
+    if overload:
+        return 63
+    return min(63, max(1, round(dba) - 37))
+
+
+def from_log(data):
+    magic, cal, tick_ms, tps, sample_ms = struct.unpack_from('<HHIHH', data)
+    if magic != 0xDB01:
+        sys.exit('not a dose log')
+    period = max(1, min(63, round(tick_ms * tps / 10000)))
+    end, out, ovl = 0, [], False
+    for b in data[12:]:
+        if b == 0xFB: ovl = True; continue
+        if b == 0xFF: break
+        if b in (0xFC, 0xFD, 0xFE): end = {0xFD: 1, 0xFE: 2, 0xFC: 3}[b]; break
+        out.append(code(None if b == 0 else b / 2 + 20, ovl)); ovl = False
+    return PAGE + '#A' + ABC[period] + ABC[end] + ''.join(ABC[c] for c in out)
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    a = sys.argv[1]
+    if '#' in a:
+        f = a.split('#', 1)[1]
+        period = ABC.index(f[1]) * 10
+        levels = []
+        for c in f[3:]:
+            if c not in ABC: break                         # '.' = not written
+            v = ABC.index(c)
+            levels.append(None if v == 0 else 37 + v)
+        ends = ('running when read', 'stopped by long press', 'auto-off at 12 h', 'low battery')
+        print(f'a sample every {period} s, {len(levels)} samples, {len(levels) * period / 3600:.2f} h, '
+              f'{ends[ABC.index(f[2])]}')
+        valid = [l for l in levels if l is not None]
+        if valid:
+            laeq = 10 * math.log10(sum(10 ** (l / 10) for l in valid) / len(valid))
+            hours = len(levels) * period / 3600
+            for name, off in (('bare ear', 0), ('with plugs', 12)):
+                print(f'LAeq {laeq - off:.1f} dBA  dose {100 * 10 ** ((laeq - off - 85) / 10) * hours / 8:.1f} %  ({name})')
+            print(f'min {min(valid)}  max {max(valid)} dBA' + ('  (100 = 100 or more)' if max(valid) >= 100 else ''))
+        if '--all' in sys.argv:
+            for i, l in enumerate(levels):
+                t = i * period
+                print(f'{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}  {"-" if l is None else "100+" if l >= 100 else l}')
+    else:
+        print(from_log(open(a, 'rb').read()))
+
+
+if __name__ == '__main__':
+    main()
