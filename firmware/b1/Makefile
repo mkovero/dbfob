@@ -11,6 +11,8 @@
 #                  115200 8N1, and the board sleeps between events.
 #   make CPHA=1  - sample the mic's data on the clock's falling edge instead (bring-up comparison)
 #   make DOSE_PERIOD=10 - dosimeter sample every 10 s instead of 60 (bench)
+#   make flash DEMO=1 - at power-on, write an example night to the tag (demo_run.h), to show the phone
+#                  side. The next dosimeter run overwrites it.
 all : build
 
 TARGET := dbfob_b1
@@ -24,12 +26,15 @@ endif
 ifneq ($(DOSE_PERIOD),)
 EXTRA_CFLAGS += -DDOSE_PERIOD_S=$(DOSE_PERIOD)
 endif
+ifeq ($(DEMO),1)
+EXTRA_CFLAGS += -DDEMO_RUN
+endif
 ifeq ($(PRINTF),debug)
 EXTRA_CFLAGS += -DDBFOB_DEBUG_PRINTF
 endif
 
 # Rebuild when the options change: a stamp file named after them. No `make clean` needed.
-FLAGS_STAMP := .flags-printf_$(PRINTF)-cpha_$(CPHA)-dose_$(DOSE_PERIOD)
+FLAGS_STAMP := .flags-printf_$(PRINTF)-cpha_$(CPHA)-dose_$(DOSE_PERIOD)-demo_$(DEMO)
 EXTRA_ELF_DEPENDENCIES := $(FLAGS_STAMP)
 ifneq ($(PRINT),)
 $(error PRINT=$(PRINT): the option is spelled PRINTF)

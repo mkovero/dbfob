@@ -590,6 +590,27 @@ static int dose_log_start(void)                           // an empty run in the
 	return ok;
 }
 
+#ifdef DEMO_RUN
+// make flash DEMO=1: at power-on, put a finished example night into the tag, for showing the
+// phone side without a night's wait. The next dosimeter run overwrites it.
+#include "demo_run.h"
+static void tag_demo(void)
+{
+	uint8_t blk[16];
+	uint32_t n = sizeof demo_run - 1;
+	_Static_assert(sizeof demo_run - 1 >= TAG_MIN_SAMPLES && sizeof demo_run - 1 <= TAG_MAX_SAMPLES, "demo run length");
+	tag_power(1);
+	int ok = 1;
+	for (uint32_t at = 0; at < (TAG_END_BLOCK - 1) * 16 && ok; at++) {
+		blk[at % 16] = at == TAG_HDR + 1 ? DEMO_PERIOD : at < TAG_FIRST ? tag_head(at, n, DEMO_END) :
+		               at < TAG_FIRST + n ? (uint8_t)demo_run[at - TAG_FIRST] : at == TAG_FIRST + n ? 0xFE : 0;
+		if (at % 16 == 15) ok &= tag_write(1 + at / 16, blk);
+	}
+	tag_power(0);
+	printf("demo run: %lu samples written to the tag, ok=%d\n", (unsigned long)n, ok);
+}
+#endif
+
 static void tag_url_dump(void)                            // at power-on: the tag's address, as text
 {
 	uint8_t blk[16];
@@ -1026,6 +1047,9 @@ int main(void)
 		// Stay awake 3 s after power-on so a programmer can attach before the first Standby.
 		for (int i = 0; i < 4; i++) { led_set(i, DUTY_SWEEP); Delay_Ms(750); }
 		led_set(LED_NONE, 0);
+#ifdef DEMO_RUN
+		tag_demo();
+#endif
 		tag_url_dump();
 	}
 	for (;;) {
