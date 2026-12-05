@@ -502,7 +502,7 @@ static int tag_read(int n, uint8_t *blk)                  // 1 if the tag answer
 
 static int tag_write(int n, const uint8_t *blk)           // 1 if every byte was ACKed
 {
-	if (n < TAG_LOG_BLOCK || n >= TAG_LOG_END) return 0;      // never the tag's own blocks or the URL
+	if (n < 1 || n >= TAG_LOG_END) return 0;                  // never block 0 (address, serial, lock bits) or the lock bytes
 	i2c_start();
 	int ok = i2c_write(TAG_ADDR << 1) & i2c_write(n);
 	for (int i = 0; i < 16; i++) ok &= i2c_write(blk[i]);
@@ -527,12 +527,77 @@ static int tag_log_put(uint32_t pos, const uint8_t *b, int n)
 	return ok;
 }
 
+// The NDEF message in blocks 1 and 2, as firmware/b1-test wrote it: TLV 03, length 29; one URI
+// record (D1 01 19 55), prefix 04 = "https://", then the address; FE ends it.
+static const uint8_t tag_ndef[32] = {
+	0x03, 0x1d, 0xd1, 0x01, 0x19, 0x55, 0x04,
+	'g','i','t','h','u','b','.','c','o','m','/','m','k','o','v','e','r','o','/','d','b','f','o','b',
+	0xfe };
+
+static int tag_ndef_restore(void)                         // tag powered; writes only what differs
+{
+	uint8_t blk[16];
+	int ok = 1;
+	for (int n = 1; n <= 2 && ok; n++) {
+		const uint8_t *want = tag_ndef + (n - 1) * 16;
+		ok &= tag_read(n, blk);
+		int same = 1;
+		for (int i = 0; i < 16; i++) same &= blk[i] == want[i];
+		if (ok && !same) ok &= tag_write(n, want);
+	}
+	return ok;
+}
+
+#ifdef URL_TEST
+// Bench test (make URLTEST=1): does a phone open a URL as long as a night's log would make it?
+// Writes the repository's URL plus '#' and URL_TEST characters over the whole tag, log included.
+// The next dosimeter run puts the short URL back.
+static void tag_url_test(void)
+{
+	static const char head[] = "github.com/mkovero/dbfob#";
+	static const char abc[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+	uint32_t text = sizeof head - 1 + URL_TEST, payload = 1 + text, rec = 7 + payload;
+	uint8_t blk[16];
+	uint32_t pos = 0;                                         // byte in the message; block 1 is byte 0
+	int ok = 1;
+	tag_power(1);
+	for (uint32_t i = 0; i < 4 + rec + 1 && ok; i++) {
+		uint8_t b;
+		if (i == 0) b = 0x03;                                 // NDEF TLV, three-byte length
+		else if (i == 1) b = 0xFF;
+		else if (i == 2) b = (uint8_t)(rec >> 8);
+		else if (i == 3) b = (uint8_t)rec;
+		else if (i == 4) b = 0xC1;                            // one record, long form, well-known type
+		else if (i == 5) b = 1;                               // type length
+		else if (i == 6 || i == 7) b = 0;                     // payload length, 4 bytes
+		else if (i == 8) b = (uint8_t)(payload >> 8);
+		else if (i == 9) b = (uint8_t)payload;
+		else if (i == 10) b = 'U';
+		else if (i == 11) b = 0x04;                           // "https://"
+		else if (i < 12 + sizeof head - 1) b = head[i - 12];
+		else if (i < 4 + rec) {
+			uint32_t k = i - 12 - (sizeof head - 1);
+			b = k >= URL_TEST - 3 ? "END"[k - (URL_TEST - 3)] : abc[k % 64];
+		} else b = 0xFE;
+		blk[pos % 16] = b;
+		pos++;
+		if (pos % 16 == 0 || i == 4 + rec) {
+			for (uint32_t j = pos % 16; j && j < 16; j++) blk[j] = 0;
+			ok &= tag_write(1 + (pos - 1) / 16, blk);
+		}
+	}
+	tag_power(0);
+	printf("url test: %lu characters after '#', %lu bytes, blocks 1 to %lu, ok=%d\n", (unsigned long)URL_TEST,
+	       (unsigned long)pos, (unsigned long)(1 + (pos - 1) / 16), ok);
+}
+#endif
+
 static int dose_log_start(void)                           // clears the log and writes its header
 {
 	uint8_t blk[16];
 	for (int i = 0; i < 16; i++) blk[i] = 0xFF;
 	tag_power(1);
-	int ok = 1;
+	int ok = tag_ndef_restore();
 	for (int n = TAG_LOG_BLOCK + 1; n < TAG_LOG_END && ok; n++) ok &= tag_write(n, blk);
 	uint32_t period_ms = DOSE_PERIOD_S * 1000UL;
 	blk[0] = (uint8_t)DOSE_LOG_MAGIC; blk[1] = DOSE_LOG_MAGIC >> 8;
@@ -975,6 +1040,9 @@ int main(void)
 		for (int i = 0; i < 4; i++) { led_set(i, DUTY_SWEEP); Delay_Ms(750); }
 		led_set(LED_NONE, 0);
 		tag_log_dump();
+#ifdef URL_TEST
+		tag_url_test();
+#endif
 	}
 	for (;;) {
 		// Normally one pass: Standby does not return, and its wake starts main() again with
