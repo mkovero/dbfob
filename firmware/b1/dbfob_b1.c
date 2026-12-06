@@ -636,6 +636,26 @@ static void tag_demo(void)
 }
 #endif
 
+#ifdef DEMO_SHORT
+// make flash DEMO=2: at power-on, put only the page's bare address into the tag, as the plain
+// short record every phone knows (D1 01 len 'U' 04 ...). For telling a phone that cannot couple
+// to the antenna from one that does not take the long record of a run.
+static void tag_demo_short(void)
+{
+	uint8_t blk[16];
+	uint32_t url = sizeof TAG_URL - 2;                        // without the '#'
+	tag_power(1);
+	int ok = tag_format();
+	for (uint32_t at = 0; at < (TAG_END_BLOCK - 1) * 16 && ok; at++) {
+		blk[at % 16] = at == 0 ? 0x03 : at == 1 ? 5 + url : at == 2 ? 0xD1 : at == 3 ? 1 : at == 4 ? 1 + url :
+		               at == 5 ? 'U' : at == 6 ? 0x04 : at < 7 + url ? (uint8_t)TAG_URL[at - 7] : at == 7 + url ? 0xFE : 0;
+		if (at % 16 == 15) ok &= tag_write(1 + at / 16, blk);
+	}
+	tag_power(0);
+	printf("demo short: the page's bare address written to the tag, ok=%d\n", ok);
+}
+#endif
+
 static void tag_url_dump(void)                            // at power-on: the tag's address, as text
 {
 	uint8_t blk[16];
@@ -1077,6 +1097,9 @@ int main(void)
 		led_set(LED_NONE, 0);
 #ifdef DEMO_RUN
 		tag_demo();
+#endif
+#ifdef DEMO_SHORT
+		tag_demo_short();
 #endif
 		tag_url_dump();
 	}

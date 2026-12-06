@@ -13,6 +13,8 @@
 #   make DOSE_PERIOD=10 - dosimeter sample every 10 s instead of 60 (bench)
 #   make flash DEMO=1 - at power-on, write an example night to the tag (demo_run.h), to show the phone
 #                  side. The next dosimeter run overwrites it.
+#   make flash DEMO=2 - at power-on, write only the page's bare address, as a plain short record: tells a
+#                  phone that cannot couple to the antenna from one that does not take a run's long record.
 all : build
 
 TARGET := dbfob_b1
@@ -28,6 +30,9 @@ EXTRA_CFLAGS += -DDOSE_PERIOD_S=$(DOSE_PERIOD)
 endif
 ifeq ($(DEMO),1)
 EXTRA_CFLAGS += -DDEMO_RUN
+endif
+ifeq ($(DEMO),2)
+EXTRA_CFLAGS += -DDEMO_SHORT
 endif
 ifeq ($(PRINTF),debug)
 EXTRA_CFLAGS += -DDBFOB_DEBUG_PRINTF
