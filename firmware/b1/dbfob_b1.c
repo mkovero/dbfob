@@ -688,7 +688,9 @@ static void tag_url_dump(void)                            // at power-on: the ta
 // backup registers, and the time in the RTC, which runs from the LSI and counts seconds once
 // the LSI has been measured against the core clock. BRINGUP: all of this is untested on a board
 // (does the LSI run on in Standby, does the alarm wake it, what does Standby draw then).
-enum { DOSE_OFF = 0, DOSE_ON = 0xD05E, DOSE_DONE = 0xD0D0 };
+// DOSE_DONE: ended by itself (auto-off, weak cell), result kept. DOSE_SEEN: the same, after a long
+// press has shown it once; only then does a long press start a new run (and wipe the tag's log).
+enum { DOSE_OFF = 0, DOSE_ON = 0xD05E, DOSE_DONE = 0xD0D0, DOSE_SEEN = 0xD05A };
 static struct {
 	uint16_t state, samples, valid;
 	uint64_t sum_ms;                                          // sum of the valid samples' mean squares
@@ -804,7 +806,7 @@ static void dose_load(void)
 {
 	bkp_open();
 	dose.state = BKP->DATAR1;
-	if (dose.state != DOSE_ON && dose.state != DOSE_DONE) { dose.state = DOSE_OFF; return; }
+	if (dose.state != DOSE_ON && dose.state != DOSE_DONE && dose.state != DOSE_SEEN) { dose.state = DOSE_OFF; return; }
 	dose.samples = BKP->DATAR2; dose.valid = BKP->DATAR3;
 	dose.sum_ms = (uint64_t)BKP->DATAR4 | (uint64_t)BKP->DATAR5 << 16 | (uint64_t)BKP->DATAR6 << 32 |
 	              (uint64_t)BKP->DATAR7 << 48;
@@ -1128,6 +1130,13 @@ int main(void)
 				dose_log_end(END_STOPPED);
 				dose_stop(DOSE_OFF);
 				dose_print("stop");
+			} else if (dose.state == DOSE_DONE) {
+				// A run that ended by itself: a long press "to see what it did" must not start a new
+				// one, which would wipe the night out of the tag. Show the dose; the next one starts.
+				dose_show();
+				dose.state = DOSE_SEEN;
+				dose_save();
+				dose_print("kept");
 			} else dose_start();
 			break;
 		}
