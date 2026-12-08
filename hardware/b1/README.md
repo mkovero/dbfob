@@ -94,6 +94,16 @@ Along the stick from the tip:
 - **A phone's field wakes the board out of Standby** ([`firmware/b1-fd`](../../firmware/b1-fd) 0f19408): FD on PB0, EXTI line 0 on the falling edge, enabled as interrupt and event before entering Standby as above. While awake, FD follows the phone (low with the phone on the coil). After the wake FD is still low, which is how the firmware tells a phone from the button (the button sets WUF; whether a wake by FD sets it too is not recorded). Standby with FD armed: 19.4 µA at 1.5 V, no more than without. Stop mode was not needed and not tried. Note for the firmware: PA0 and PB0 share EXTI line 0, so in Stop the button could not wake the board while FD is selected; in Standby the button wakes through WKUP and there is no conflict.
 - **D4's cathode pin (PA10) cannot sense light.** Its pad is shared with PB7 = CC2 and leaks about a microamp with the USB-PD pull-down off (2026-11-29, numbers in [firmware/README.md](../../firmware/README.md#rev-b-b1-port)). The firmware senses with D3 on PA1 instead. For the next board: D4's cathode can go straight to ground, which frees PA10.
 - **Board 2's tag (2026-12-05):** C1 = 22 pF fitted as on board 1, no loop measurement; a Galaxy S22 reads it, once the firmware had written the capability container (a fresh tag has none, and a phone then ignores it; `firmware/b1` now writes it). Powered from the programmer only; nothing else on board 2 is checked.
+- **Four more boards on the loop (2026-12-08;** same set-up as above: LibreVNA, the 204 nH loop, 5–35 MHz, −20 dBm, unpowered, no cell; three sweeps each, identical). Labels A–D are test labels for a phone comparison, not the board numbers:
+
+  | Board | C1 | Resonance | Q | From 13.56 MHz |
+  |---|---|---|---|---|
+  | A | 22 pF | 14.04 MHz | 34 | +0.48 |
+  | B | 22 pF | 13.88 MHz | 32 | +0.32 |
+  | C | 27 pF | 13.32 MHz | 32 | −0.24 |
+  | D | 27 pF | 13.37 MHz | 32 | −0.19 |
+
+  The half-width is about 0.21 MHz, so only D has the carrier inside it, and barely. Two boards with the same value differ by 0.05 to 0.16 MHz. 27 pF lands lower than the formula's 13.56 MHz: against the 22 pF boards it acts like 28 pF. About 24 to 25 pF (22 + 2.2 or 22 + 3.3) should land between 13.6 and 13.75 MHz; not yet tried. Which side of the carrier a phone prefers is the open question the A–D comparison is for.
 - Not yet checked: VDD's ripple, the cell contacts (MY-AAA-07 to be ordered), the rest of board 2, boards 3–5.
 
 ## On the bench: NFC
