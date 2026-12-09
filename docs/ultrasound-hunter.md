@@ -21,7 +21,7 @@ Owner's proposal: a gesture turns hunter mode on, any press returns to normal mo
 - **Gesture.** A long press acts at 2 s while still held (starts or stops the dosimeter), so a double long press would start a run on its first half. Click then hold (one click, then press and hold 2 s) is free and cannot be mistaken for it.
 - **Zero point.** One taken when the mode starts becomes wrong if it starts next to the source: that source then reads zero. Better a fixed floor, the mic's own noise in the band (from step 1), with the bar in steps above it. If boards differ, the floor can be the lowest level seen since the mode started instead, which only ever falls.
 - **The fob's own ultrasound.** The LED PWM runs at 24 kHz, in the band, and the boost converter switches too. The capture's third shot (all LEDs at half duty) shows whether the bar would read itself. If it does: PWM above 100 kHz (at 24 MHz that leaves 240 steps, too coarse for the dark-room minimum), or blank the LEDs during each short measurement.
-- **During a dosimeter run.** Hunter mode keeps the CPU awake and the mic busy, so dosimeter samples are skipped; on return the run must resume at the current slot, not catch up in a burst.
+- **During a dosimeter run.** Starting hunter mode stops the run, as a long press would (owner, 2026-12-09): the log gets its end mark and the result stays readable from the tag.
 - **Timeout.** About 15 mA while on: end by itself after a few minutes.
 - **Direction.** The mic hears through a port in the board, so the side with the port faces the source.
 
