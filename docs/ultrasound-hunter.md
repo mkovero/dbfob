@@ -1,6 +1,6 @@
 # Parked idea: ultrasound hunter mode
 
-**Status: parked (2026-12-01). Nothing built or measured.** To pick up after the dosimeter runs on B1.
+**Status: step 1 built, not yet run (2026-12-09).** Parked 2026-12-01; picked up while the overnight runs wait for the case. `make flash ULTRA=1 PRINTF=debug` in `firmware/b1` captures the mic's raw bits at 3 and 1.5 MHz, and `firmware/tools/ultra_spectrum.py` turns them into band levels and a spectrum (checked on a synthetic sigma-delta stream: a −40 dBFS tone at 40 kHz reads −40 dBFS).
 
 ## The idea
 
@@ -13,6 +13,17 @@ A mode that shows on the LED bar how much sound there is above human hearing, so
 - A high-pass at 18 to 20 kHz. At 15 kHz ordinary hiss, cymbals, keys and "s" sounds would light it.
 - The level above the mic's own floor in that band goes to 0 to 4 LEDs, about 10 dB each.
 - No A-weighting, so the filter chain can be simpler than the meter's.
+
+## Proposed use (owner, 2026-12-09) and its catches
+
+Owner's proposal: a gesture turns hunter mode on, any press returns to normal mode, and the bar shows the ultrasound level against a zero point. Catches:
+
+- **Gesture.** A long press acts at 2 s while still held (starts or stops the dosimeter), so a double long press would start a run on its first half. Click then hold (one click, then press and hold 2 s) is free and cannot be mistaken for it.
+- **Zero point.** One taken when the mode starts becomes wrong if it starts next to the source: that source then reads zero. Better a fixed floor, the mic's own noise in the band (from step 1), with the bar in steps above it. If boards differ, the floor can be the lowest level seen since the mode started instead, which only ever falls.
+- **The fob's own ultrasound.** The LED PWM runs at 24 kHz, in the band, and the boost converter switches too. The capture's third shot (all LEDs at half duty) shows whether the bar would read itself. If it does: PWM above 100 kHz (at 24 MHz that leaves 240 steps, too coarse for the dark-room minimum), or blank the LEDs during each short measurement.
+- **During a dosimeter run.** Hunter mode keeps the CPU awake and the mic busy, so dosimeter samples are skipped; on return the run must resume at the current slot, not catch up in a burst.
+- **Timeout.** About 15 mA while on: end by itself after a few minutes.
+- **Direction.** The mic hears through a port in the board, so the side with the port faces the source.
 
 ## What is not known
 

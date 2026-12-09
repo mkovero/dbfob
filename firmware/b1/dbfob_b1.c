@@ -104,6 +104,17 @@ static volatile dsp_t dsp;
 static uint8_t pdm[128];                 // DMA ring: two halves of 64 bytes = 8 output samples each
 static volatile uint32_t isr_cycles, overruns;
 static volatile uint8_t capturing;
+static uint32_t mic_presc = SPI_BaudRatePrescaler_16;     // 1.5 MHz; the ultrasound capture also uses 8 (3 MHz)
+#ifdef ULTRA_RAW
+// make flash ULTRA=1 PRINTF=debug: raw PDM bits for tools/ultra_spectrum.py (above 20 kHz)
+#define ULTRA_BYTES 8192                                  // 21.8 ms at 3 MHz, 43.7 ms at 1.5 MHz
+static uint8_t ultra_buf[ULTRA_BYTES];
+static volatile uint32_t ultra_pos = ULTRA_BYTES;         // < ULTRA_BYTES: the ISR is copying
+static void ultra_copy(const uint8_t *b)
+{
+	for (int i = 0; i < 64 && ultra_pos < ULTRA_BYTES; i++) ultra_buf[ultra_pos++] = b[i];
+}
+#endif
 
 static uint32_t ticks(void) { return (uint32_t)SysTick->CNT; }
 
@@ -115,6 +126,12 @@ void DMA1_Channel2_IRQHandler(void)
 	uint32_t f = DMA1->INTFR;
 	DMA1->INTFCR = DMA1_IT_GL2 | DMA1_IT_HT2 | DMA1_IT_TC2;
 	if ((f & DMA1_IT_HT2) && (f & DMA1_IT_TC2)) overruns++;   // both halves done: we fell behind
+#ifdef ULTRA_RAW
+	if (ultra_pos < ULTRA_BYTES) {
+		if (f & DMA1_IT_HT2) ultra_copy(pdm);
+		if (f & DMA1_IT_TC2) ultra_copy(pdm + 64);
+	} else
+#endif
 	if (capturing) {
 		if (f & DMA1_IT_HT2) dsp_feed((dsp_t *)&dsp, pdm, 64);
 		if (f & DMA1_IT_TC2) dsp_feed((dsp_t *)&dsp, pdm + 64, 64);
@@ -150,7 +167,7 @@ static void mic_start(void)
 	// also SPI1_NSS: with SSM set and SSOE clear it stays the plain output that powers the mic.
 	SPI1->CTLR1 = SPI_NSS_Soft | SPI_NSSInternalSoft_Set | (MIC_CPHA ? SPI_CPHA_2Edge : SPI_CPHA_1Edge) | SPI_CPOL_Low |
 	              SPI_DataSize_8b | SPI_FirstBit_MSB | SPI_Mode_Master | SPI_Direction_2Lines_RxOnly |
-	              SPI_BaudRatePrescaler_16;
+	              mic_presc;
 	SPI1->CTLR1 |= CTLR1_SPE_Set;
 }
 
@@ -636,6 +653,44 @@ static void tag_demo(void)
 }
 #endif
 
+#ifdef ULTRA_RAW
+// One capture: the mic's raw bits at 24 MHz / presc, LEDs off or lit, printed as hex lines
+static void ultra_one(int set, int k, uint32_t presc, int leds)
+{
+	mic_presc = presc;
+	if (leds) leds_bar(4, PWM_TOP / 2);                     // the PWM's worst case: half duty
+	mic_start();
+	Delay_Ms(SETTLE_MS + 50);
+	ultra_pos = 0;
+	while (ultra_pos < ULTRA_BYTES);
+	mic_stop();
+	leds_bar(0, 0);
+	mic_presc = SPI_BaudRatePrescaler_16;
+	uint32_t clk = presc == SPI_BaudRatePrescaler_8 ? 3000000 : 1500000;
+	for (uint32_t i = 0; i < ULTRA_BYTES; i += 64) {
+		printf("ultra set=%d k=%d clk=%lu leds=%d i=%lu ", set, k, (unsigned long)clk, leds, (unsigned long)i);
+		for (int j = 0; j < 64; j++) printf("%02x", ultra_buf[i + j]);
+		printf("\n");
+	}
+}
+
+// A set: 3 MHz twice with the LEDs off, once lit, then 1.5 MHz (the meter's clock) for comparison.
+// At power-on and on every double click of this build, instead of the spot check.
+static void ultra_set(void)
+{
+	static int set;
+	(void)spot_check;                                         // this build's double click is the capture
+	set++;
+	printf("ultra set=%d start\n", set);
+	ultra_one(set, 0, SPI_BaudRatePrescaler_8, 0);
+	ultra_one(set, 1, SPI_BaudRatePrescaler_8, 0);
+	ultra_one(set, 2, SPI_BaudRatePrescaler_8, 1);
+	ultra_one(set, 3, SPI_BaudRatePrescaler_16, 0);
+	printf("ultra set=%d done\n", set);
+	for (int i = 0; i < 2; i++) { leds_bar(4, DUTY_MIN * 4); Delay_Ms(100); leds_bar(0, 0); Delay_Ms(100); }
+}
+#endif
+
 #ifdef DEMO_SHORT
 // make flash DEMO=2: at power-on, put only the page's bare address into the tag, as the plain
 // short record every phone knows (D1 01 len 'U' 04 ...). For telling a phone that cannot couple
@@ -1104,6 +1159,9 @@ int main(void)
 		tag_demo_short();
 #endif
 		tag_url_dump();
+#ifdef ULTRA_RAW
+		ultra_set();
+#endif
 	}
 	for (;;) {
 		// Normally one pass: Standby does not return, and its wake starts main() again with
@@ -1121,7 +1179,11 @@ int main(void)
 		printf("button ev=%d ms=%u/%u/%u/%u/%u cell=%lu\n", ev, btn_ms[0], btn_ms[1], btn_ms[2], btn_ms[3],
 		       btn_ms[4], (unsigned long)s.cell);
 		switch (ev) {
+#ifdef ULTRA_RAW
+		case EV_DOUBLE: ultra_set(); break;
+#else
 		case EV_DOUBLE: spot_check(); break;
+#endif
 		case EV_TRIPLE: if (dose.state != DOSE_OFF) dose_show(); break;
 		case EV_LONG:
 			if (dose.state == DOSE_ON) {
