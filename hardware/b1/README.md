@@ -103,7 +103,7 @@ Along the stick from the tip:
   | C | 27 pF | 13.32 MHz | 32 | −0.24 |
   | D | 27 pF | 13.37 MHz | 32 | −0.19 |
 
-  The half-width is about 0.21 MHz, so only D has the carrier inside it, and barely. Two boards with the same value differ by 0.05 to 0.16 MHz. 27 pF lands lower than the formula's 13.56 MHz: against the 22 pF boards it acts like 28 pF. About 24 to 25 pF (22 + 2.2 or 22 + 3.3) should land between 13.6 and 13.75 MHz; not yet tried. Which side of the carrier a phone prefers is the open question the A–D comparison is for. A and C hold an example night (`DEMO=1`), B and D the page's bare address as a short record (`DEMO=2`); a Galaxy S22 opens all four.
+  The half-width is about 0.21 MHz, so only D has the carrier inside it, and barely. Two boards with the same value differ by 0.05 to 0.16 MHz. 27 pF lands lower than the formula's 13.56 MHz: against the 22 pF boards it acts like 28 pF. About 24 to 25 pF (22 + 2.2 or 22 + 3.3) should land between 13.6 and 13.75 MHz; not yet tried. Which side of the carrier a phone prefers is the open question the A–D comparison is for. A and C hold an example night (`DEMO=1`), B and D the page's bare address as a short record (`DEMO=2`); a Galaxy S22 opens all four. **An iPhone (the newest model, 2026-12-09) opens all four too**: the long record of a run and both sides of the carrier, from +0.48 to −0.24 MHz. An earlier miss with board 2 was most likely the tap spot (an iPhone's coil is at its top edge). So neither phone needs a finer trim than 22 or 27 pF; the cell's and the case's detuning are still to measure, and 24–25 pF would leave the most margin for them.
 - Not yet checked: VDD's ripple, the cell contacts (MY-AAA-07 to be ordered), the rest of board 2, boards 3–5.
 
 ## On the bench: NFC
