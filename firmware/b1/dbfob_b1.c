@@ -1076,9 +1076,10 @@ static int button_event(void)
 #define HUNT_SKIP        512                             // filter settling, in 281 kS/s samples (1.8 ms)
 // BRINGUP: board 1 read -88 to -90 dBFS in a quiet room and -75 next to a source (2026-12-10).
 // The first LED lights at the floor, each next one HUNT_STEP higher. 4 dB filled the bar close to
-// a known source (owner, 2026-12-10): 6.
-#define HUNT_FLOOR_Q8    (-86 * 256)
-#define HUNT_STEP_Q8     (6 * 256)
+// a known source (owner, 2026-12-10); 6 left only green and orange lit at a normal distance: 5,
+// with the floor 1 dB lower (still above the quiet room's -88 to -90 after smoothing).
+#define HUNT_FLOOR_Q8    (-87 * 256)
+#define HUNT_STEP_Q8     (5 * 256)
 // The level is smoothed over about 8 blocks (0.4 s) and the bar redrawn every 4th (0.2 s): block
 // by block it jumped too fast to follow (owner, 2026-12-10).
 #define HUNT_SMOOTH      8
