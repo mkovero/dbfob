@@ -33,6 +33,7 @@ One B1 board (`ULTRA=1`), set 1 in the owner's lap in a quiet room, set 2 close 
 - **Above about 45 kHz the floor rises steeply** (the mic's modulator noise at a 3 MHz clock) and swamps the source. 80 kHz is out of reach with this mic and clock.
 - **At 1.5 MHz (the meter's clock) the floor is already −62 dBFS at 25–35 kHz:** hunter mode needs the 3 MHz clock.
 - **The LEDs do not show.** With all four at half duty the band levels are the same as with them off, and no 24 kHz line stands out. The PWM can stay as it is.
+- **The quiet room's level is real sound, not the mic's noise** (2026-12-10): in hunter mode, green (−87 dBFS) stayed lit in the owner's quiet room and went off with the mic port blocked. So the mic's own floor lies below that, and the room has some ultrasound of its own.
 - The quiet floor has a broad bump at 22–28 kHz (about 10 dB over 32–40 kHz). Room sound, a mic or port resonance, or the board: not yet known.
 
 ## Second capture: 4.5 MHz (2026-12-10)
