@@ -10,7 +10,7 @@
 #                  measurements. Without PRINTF=debug the readings go to USART1 TX (PA9, J1 pad 6),
 #                  115200 8N1, and the board sleeps between events.
 #   make flash ULTRA=1 PRINTF=debug && make monitor | tee ultra.log
-#                - raw mic bits at 3 and 1.5 MHz, at power-on and on each double click (instead of the
+#                - raw mic bits at 4.5 MHz (core briefly at 72 MHz) and 3 MHz, at power-on and on each double click (instead of the
 #                  spot check), for ../tools/ultra_spectrum.py: is there anything above 20 kHz to see?
 #   make CPHA=1  - sample the mic's data on the clock's falling edge instead (bring-up comparison)
 #   make DOSE_PERIOD=10 - dosimeter sample every 10 s instead of 60 (bench)

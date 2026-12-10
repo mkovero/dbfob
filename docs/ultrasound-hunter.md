@@ -35,6 +35,8 @@ One B1 board (`ULTRA=1`), set 1 in the owner's lap in a quiet room, set 2 close 
 - **The LEDs do not show.** With all four at half duty the band levels are the same as with them off, and no 24 kHz line stands out. The PWM can stay as it is.
 - The quiet floor has a broad bump at 22–28 kHz (about 10 dB over 32–40 kHz). Room sound, a mic or port resonance, or the board: not yet known.
 
+Next (built 2026-12-10, not yet run): the capture at 4.5 MHz, with the core switched to 72 MHz only for the capture (the normal firmware stays at 24 MHz, owner: higher current in hunter mode is fine). The modulator's noise rise should move up by half again, to about 65–70 kHz; the aim is to get as near 80 kHz as the mic allows. The LED shot then has its PWM at 72 kHz, inside the band.
+
 So the band for the bar is about 20–40 kHz, measured against a fixed floor near the quiet level, in steps of about 5 dB (this source would light three or four LEDs at this distance).
 
 ## Proposed use (owner, 2026-12-09) and its catches

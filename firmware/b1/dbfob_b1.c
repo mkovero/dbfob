@@ -654,19 +654,42 @@ static void tag_demo(void)
 #endif
 
 #ifdef ULTRA_RAW
-// One capture: the mic's raw bits at 24 MHz / presc, LEDs off or lit, printed as hex lines
-static void ultra_one(int set, int k, uint32_t presc, int leds)
+// The core clock, switched at run time: HSI 8 MHz x mul through the PLL. 24 MHz (x3) is what the
+// build is for: Delay_Ms and the UART are timed for it, so at x9 a Delay_Ms(n) lasts n/3 ms. Flash
+// needs one wait state above 40 MHz: set before speeding up, cleared after slowing down.
+static void core_mul(uint32_t mul)
 {
+	uint32_t bits = mul == 9 ? RCC_PLLMULL9 : RCC_PLLMULL3;
+	RCC->CFGR0 = (RCC->CFGR0 & ~RCC_SW) | RCC_SW_HSI;
+	while (RCC->CFGR0 & RCC_SWS);
+	RCC->CTLR &= ~RCC_PLLON;
+	while (RCC->CTLR & RCC_PLLRDY);
+	if (mul > 5) FLASH->ACTLR = (FLASH->ACTLR & ~FLASH_ACTLR_LATENCY) | FLASH_ACTLR_LATENCY_1;
+	RCC->CFGR0 = (RCC->CFGR0 & ~RCC_PLLMULL) | bits;
+	RCC->CTLR |= RCC_PLLON;
+	while (!(RCC->CTLR & RCC_PLLRDY));
+	RCC->CFGR0 = (RCC->CFGR0 & ~RCC_SW) | RCC_SW_PLL;
+	while ((RCC->CFGR0 & RCC_SWS) != 0x08);
+	if (mul <= 5) FLASH->ACTLR &= ~FLASH_ACTLR_LATENCY;
+}
+
+// One capture: the mic's raw bits at core / presc, LEDs off or lit, printed as hex lines.
+// mul 9: 72 MHz core, so prescaler 16 gives 4.5 MHz (the mic allows 4.8); the LED PWM is then
+// 72 kHz instead of 24.
+static void ultra_one(int set, int k, uint32_t mul, uint32_t presc, int leds)
+{
+	if (mul != 3) core_mul(mul);
 	mic_presc = presc;
 	if (leds) leds_bar(4, PWM_TOP / 2);                     // the PWM's worst case: half duty
 	mic_start();
-	Delay_Ms(SETTLE_MS + 50);
+	Delay_Ms((SETTLE_MS + 50) * mul / 3);
 	ultra_pos = 0;
 	while (ultra_pos < ULTRA_BYTES);
 	mic_stop();
 	leds_bar(0, 0);
 	mic_presc = SPI_BaudRatePrescaler_16;
-	uint32_t clk = presc == SPI_BaudRatePrescaler_8 ? 3000000 : 1500000;
+	if (mul != 3) core_mul(3);
+	uint32_t clk = 8000000 * mul / (presc == SPI_BaudRatePrescaler_8 ? 8 : 16);
 	for (uint32_t i = 0; i < ULTRA_BYTES; i += 64) {
 		printf("ultra set=%d k=%d clk=%lu leds=%d i=%lu ", set, k, (unsigned long)clk, leds, (unsigned long)i);
 		for (int j = 0; j < 64; j++) printf("%02x", ultra_buf[i + j]);
@@ -674,18 +697,18 @@ static void ultra_one(int set, int k, uint32_t presc, int leds)
 	}
 }
 
-// A set: 3 MHz twice with the LEDs off, once lit, then 1.5 MHz (the meter's clock) for comparison.
-// At power-on and on every double click of this build, instead of the spot check.
+// A set: 4.5 MHz twice with the LEDs off, once lit (their PWM at 72 kHz), then 3 MHz for
+// comparison with the first capture. At power-on and on every double click of this build.
 static void ultra_set(void)
 {
 	static int set;
 	(void)spot_check;                                         // this build's double click is the capture
 	set++;
 	printf("ultra set=%d start\n", set);
-	ultra_one(set, 0, SPI_BaudRatePrescaler_8, 0);
-	ultra_one(set, 1, SPI_BaudRatePrescaler_8, 0);
-	ultra_one(set, 2, SPI_BaudRatePrescaler_8, 1);
-	ultra_one(set, 3, SPI_BaudRatePrescaler_16, 0);
+	ultra_one(set, 0, 9, SPI_BaudRatePrescaler_16, 0);
+	ultra_one(set, 1, 9, SPI_BaudRatePrescaler_16, 0);
+	ultra_one(set, 2, 9, SPI_BaudRatePrescaler_16, 1);
+	ultra_one(set, 3, 3, SPI_BaudRatePrescaler_8, 0);
 	printf("ultra set=%d done\n", set);
 	for (int i = 0; i < 2; i++) { leds_bar(4, DUTY_MIN * 4); Delay_Ms(100); leds_bar(0, 0); Delay_Ms(100); }
 }

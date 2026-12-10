@@ -4,8 +4,9 @@
     cd firmware/b1 && make flash ULTRA=1 PRINTF=debug && make monitor | tee ultra.log
     python3 ../tools/ultra_spectrum.py ultra.log --note 1=quiet 2=charger --svg ultra.svg
 
-Each set (power-on, then every double click) holds four captures: 3 MHz twice with the LEDs off,
-3 MHz with all four LEDs at half duty (their 24 kHz PWM), and 1.5 MHz (the meter's clock). For
+Each set (power-on, then every double click) holds four captures. Since 2026-12-10: 4.5 MHz (core
+at 72 MHz) twice with the LEDs off, 4.5 MHz with all four LEDs at half duty (PWM at 72 kHz), and
+3 MHz. Before that: 3 MHz twice, 3 MHz with the LEDs (PWM at 24 kHz), and 1.5 MHz. For
 each capture: the level per band in dB relative to full scale, and the same plus the meter's
 calibration (CAL_DB) as a rough dB SPL, unweighted. The mic is specified to 20 kHz only, so above
 that the numbers are relative: what matters is a source standing above the quiet set's floor.
@@ -15,19 +16,20 @@ import numpy as np
 
 CAL_DB = 131.0                     # CAL_DB_Q8 in firmware/b1: 0 dBFS (full-scale sine) = 131 dB SPL
 NPERSEG = 8192
-BANDS = [(1e3, 18e3), (18e3, 25e3), (25e3, 35e3), (35e3, 50e3), (50e3, 70e3), (70e3, 100e3)]
-WHAT = {0: '3 MHz', 1: '3 MHz', 2: '3 MHz LEDs on', 3: '1.5 MHz'}
+BANDS = [(1e3, 18e3), (18e3, 25e3), (25e3, 35e3), (35e3, 45e3), (45e3, 55e3), (55e3, 65e3), (65e3, 80e3),
+         (80e3, 100e3)]
 
 
 def captures(path):
     rx = re.compile(r'ultra set=(\d+) k=(\d+) clk=(\d+) leds=(\d) i=(\d+) ([0-9a-f]+)')
     acc = collections.defaultdict(dict)
-    clk = {}
+    clk, leds = {}, {}
     for line in open(path, errors='replace'):
         m = rx.search(line)
         if m:
             key = int(m.group(1)), int(m.group(2))
             clk[key] = int(m.group(3))
+            leds[key] = m.group(4) == '1'
             acc[key][int(m.group(5))] = bytes.fromhex(m.group(6))
     out = {}
     for key, parts in sorted(acc.items()):
@@ -37,7 +39,7 @@ def captures(path):
             continue
         raw = np.frombuffer(b''.join(parts[i] for i in offs), np.uint8)
         bits = np.unpackbits(raw).astype(float) * 2 - 1     # MSB first in time
-        out[key] = clk[key], bits - bits.mean()
+        out[key] = clk[key], leds[key], bits - bits.mean()
     return out
 
 
@@ -116,13 +118,14 @@ def main():
     print(f'band levels, dBFS (add {CAL_DB:.0f} for a rough dB SPL; above 20 kHz uncalibrated)')
     print(f'{"set":>4} {"capture":<15}{head}  lines above 18 kHz (kHz, dB over local floor)')
     curves = []
-    for (s, k), (fs, x) in caps.items():
+    for (s, k), (fs, lit, x) in caps.items():
         f, p = psd(fs, x)
         lv = ''.join(f'{band_db(f, p, lo, hi) if hi <= fs / 2 else float("nan"):9.1f}' for lo, hi in BANDS)
         pk = ', '.join(f'{fr / 1e3:.1f} +{d:.0f}' for fr, d in peaks(f, p, hi=min(100e3, fs / 2)))
-        print(f'{s:>4} {WHAT.get(k, k):<15}{lv}  {pk}')
+        what = f'{fs / 1e6:g} MHz' + (' LEDs on' if lit else '')
+        print(f'{s:>4} {what:<15}{lv}  {pk}')
         if k == 0:
-            curves.append((f'set {s} {notes.get(str(s), "")}'.strip(), f, p))
+            curves.append((f'set {s} {fs / 1e6:g} MHz {notes.get(str(s), "")}'.strip(), f, p))
     if a.svg:
         svg(a.svg, curves, notes)
         print('wrote', a.svg)
