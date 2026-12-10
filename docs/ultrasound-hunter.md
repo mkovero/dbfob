@@ -1,6 +1,6 @@
 # Parked idea: ultrasound hunter mode
 
-**Status: step 1 built, not yet run (2026-12-09).** Parked 2026-12-01; picked up while the overnight runs wait for the case. `make flash ULTRA=1 PRINTF=debug` in `firmware/b1` captures the mic's raw bits at 3 and 1.5 MHz, and `firmware/tools/ultra_spectrum.py` turns them into band levels and a spectrum (checked on a synthetic sigma-delta stream: a −40 dBFS tone at 40 kHz reads −40 dBFS).
+**Status: step 1 done (2026-12-10): 20–40 kHz is usable, above 45 kHz is not.** Parked 2026-12-01; picked up while the overnight runs wait for the case. `make flash ULTRA=1 PRINTF=debug` in `firmware/b1` captures the mic's raw bits at 3 and 1.5 MHz, and `firmware/tools/ultra_spectrum.py` turns them into band levels and a spectrum (checked on a synthetic sigma-delta stream: a −40 dBFS tone at 40 kHz reads −40 dBFS).
 
 ## The idea
 
@@ -13,6 +13,29 @@ A mode that shows on the LED bar how much sound there is above human hearing, so
 - A high-pass at 18 to 20 kHz. At 15 kHz ordinary hiss, cymbals, keys and "s" sounds would light it.
 - The level above the mic's own floor in that band goes to 0 to 4 LEDs, about 10 dB each.
 - No A-weighting, so the filter chain can be simpler than the meter's.
+
+## First capture (2026-12-10)
+
+One B1 board (`ULTRA=1`), set 1 in the owner's lap in a quiet room, set 2 close to a source (type not recorded). 2 kHz bands, mean of two 3 MHz captures, dBFS (about +131 for dB SPL; above 20 kHz uncalibrated):
+
+| Band | Quiet | Source | Difference |
+|---|---|---|---|
+| 14–18 kHz | −108 | −97 | +11 |
+| 20–24 kHz | −100 | −83 | +16 |
+| 24–30 kHz | −97 | −80 | +16 |
+| 30–40 kHz | −107 | −89 | +20 |
+| 40–46 kHz | −103 | −99 | +5 |
+| 46–60 kHz | −92 → −76 | the same | 0 |
+
+![spectrum, quiet and source](ultrasound-first.svg)
+
+- **The mic hears 20–40 kHz well enough.** The source stands 15–21 dB above the quiet floor there.
+- **Above about 45 kHz the floor rises steeply** (the mic's modulator noise at a 3 MHz clock) and swamps the source. 80 kHz is out of reach with this mic and clock.
+- **At 1.5 MHz (the meter's clock) the floor is already −62 dBFS at 25–35 kHz:** hunter mode needs the 3 MHz clock.
+- **The LEDs do not show.** With all four at half duty the band levels are the same as with them off, and no 24 kHz line stands out. The PWM can stay as it is.
+- The quiet floor has a broad bump at 22–28 kHz (about 10 dB over 32–40 kHz). Room sound, a mic or port resonance, or the board: not yet known.
+
+So the band for the bar is about 20–40 kHz, measured against a fixed floor near the quiet level, in steps of about 5 dB (this source would light three or four LEDs at this distance).
 
 ## Proposed use (owner, 2026-12-09) and its catches
 
