@@ -1,6 +1,6 @@
 # Parked idea: ultrasound hunter mode
 
-**Status: step 1 done (2026-12-10): 20–40 kHz is usable, above 45 kHz is not.** Parked 2026-12-01; picked up while the overnight runs wait for the case. `make flash ULTRA=1 PRINTF=debug` in `firmware/b1` captures the mic's raw bits at 3 and 1.5 MHz, and `firmware/tools/ultra_spectrum.py` turns them into band levels and a spectrum (checked on a synthetic sigma-delta stream: a −40 dBFS tone at 40 kHz reads −40 dBFS).
+**Status: step 1 done (2026-12-10): 20–65 kHz usable at a 4.5 MHz mic clock (core at 72 MHz); 80 kHz is not, with this mic.** Parked 2026-12-01; picked up while the overnight runs wait for the case. `make flash ULTRA=1 PRINTF=debug` in `firmware/b1` captures the mic's raw bits at 3 and 1.5 MHz, and `firmware/tools/ultra_spectrum.py` turns them into band levels and a spectrum (checked on a synthetic sigma-delta stream: a −40 dBFS tone at 40 kHz reads −40 dBFS).
 
 ## The idea
 
@@ -35,9 +35,29 @@ One B1 board (`ULTRA=1`), set 1 in the owner's lap in a quiet room, set 2 close 
 - **The LEDs do not show.** With all four at half duty the band levels are the same as with them off, and no 24 kHz line stands out. The PWM can stay as it is.
 - The quiet floor has a broad bump at 22–28 kHz (about 10 dB over 32–40 kHz). Room sound, a mic or port resonance, or the board: not yet known.
 
-Next (built 2026-12-10, not yet run): the capture at 4.5 MHz, with the core switched to 72 MHz only for the capture (the normal firmware stays at 24 MHz, owner: higher current in hunter mode is fine). The modulator's noise rise should move up by half again, to about 65–70 kHz; the aim is to get as near 80 kHz as the mic allows. The LED shot then has its PWM at 72 kHz, inside the band.
+## Second capture: 4.5 MHz (2026-12-10)
 
-So the band for the bar is about 20–40 kHz, measured against a fixed floor near the quiet level, in steps of about 5 dB (this source would light three or four LEDs at this distance).
+Core at 72 MHz during each capture only (72 / 16 = 4.5 MHz; the mic allows 4.8), the normal firmware stays at 24 MHz. Same board, set 1 quiet, set 2 the same source as before. 4 kHz bands, mean of two captures, dBFS:
+
+| Band | Quiet, 3 MHz | Quiet, 4.5 MHz | Source, 4.5 MHz | Source over quiet |
+|---|---|---|---|---|
+| 20–40 kHz | −92 to −107 | −93 to −107 | −78 to −88 | +13 to +23 |
+| 40–56 kHz | −81 (45–55) | −100 to −107 | −92 to −96 | +8 to +12 |
+| 56–64 kHz | −67 (55–65) | −99 | −86 to −90 | +9 to +13 |
+| 64–68 kHz | −51 (65–80) | −100 | −93 | +6 |
+| 68–80 kHz | | −95 to −85 | the same | 0 |
+| 80–100 kHz | −32 | −82 to −68 | the same | 0 |
+
+![spectrum at 4.5 MHz, quiet and source](ultrasound-4m5.svg)
+
+- **4.5 MHz moves the noise rise from about 45 to about 68 kHz.** The source, invisible above 45 kHz at 3 MHz, shows 8 to 13 dB over the quiet floor up to 64 kHz.
+- **80 kHz is out of reach with this mic.** Above 68 kHz the floor climbs again: at 76–80 kHz it is 22 dB above the 32–44 kHz floor, at 4.5 MHz. 4.8 MHz, the mic's limit, would gain only 7 % (and needs a core clock the PLL cannot make with a /16 divider). A source would have to be very loud up there to show. For 80 kHz a mic specified for it is the answer (see the end).
+- **The LEDs still do not show,** now with their PWM at 72 kHz.
+- **The clock switch works:** core to 72 MHz and back around each capture, printing and the rest unaffected.
+
+So hunter mode runs at 72 MHz with a 4.5 MHz mic clock, and its band is about 20 to 65 kHz.
+
+At 3 MHz the band would be about 20–40 kHz; the second capture below widens it.
 
 ## Proposed use (owner, 2026-12-09) and its catches
 
