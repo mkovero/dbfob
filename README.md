@@ -10,16 +10,18 @@ dbfob is an open-hardware sound level indicator sized for a keyring. It exists b
 
 ## Status
 
-**Rev A prototype: boards up and measuring. Calibration at loud levels is not done yet. Rev B (B1, an AAA stick with NFC) arrived 2026-11-26 and its first board passes bring-up.**
+**Rev A prototype: boards up and measuring. Calibration at loud levels is not done yet. Rev B (B1, an AAA stick with NFC) arrived 2026-11-26: the firmware port runs on it, the dose log opens on a phone with a tap, and its case is about to be printed.**
 
 | Part | State |
 |---|---|
 | [Hardware](hardware/README.md) | 5 assembled boards from JLCPCB, arrived 2026-10-12. Three are running, with no assembly faults so far. Standby measures 8.2 µA ([bring-up log](hardware/README.md#bring-up-log)). |
 | [Firmware](firmware/README.md) | Spot check and dosimeter both work: PDM capture, A-weighting, LAeq, dose, and a flash log of the last dosimeter run (40 % CPU, no overruns). At about 61 dBA it reads within 0.5 dB of a consumer meter. The quiet-room floor is about 48 dBA, which doesn't matter for the bands. |
 | [Case](hardware/case/README.md) | Two-shell case, in SLA and FDM builds. The FDM build is printed; a fit check with a board is due this week. |
-| [Rev B board B1](hardware/b1/README.md) | 5 assembled boards from JLCPCB, arrived 2026-11-26: a 10.5 × 78.5 mm stick with one AAA cell on the back, a boost converter, a CH32L103, a new mic and an NFC tag. Board 1 passes every block tested so far ([bring-up](hardware/b1/README.md#bring-up)): it runs and starts from 0.57 V, Standby is 19 µA at 1.5 V, the button wakes it, the mic hears, and a phone reads the tag from a couple of centimetres once the antenna is trimmed (22 pF). The metering firmware's port has started ([firmware/b1](firmware/README.md#rev-b-b1-port): the spot check and the dosimeter run on board 1, uncalibrated; the dosimeter's log goes into the NFC tag as an address, so a phone tap opens [a page](https://fob.mui.fi/) that draws the night). A phone tap also wakes it from Standby. Not done: the cell contacts (it has run from a bench supply only), supply ripple, boards 2–5, a case. |
+| [Rev B board B1](hardware/b1/README.md) | 5 assembled boards from JLCPCB, arrived 2026-11-26: a 10.5 × 78.5 mm stick with one AAA cell on the back, a boost converter, a CH32L103, a new mic and an NFC tag. Board 1 passes every block tested so far ([bring-up](hardware/b1/README.md#bring-up)): it runs and starts from 0.57 V, Standby is 19 µA at 1.5 V, the button wakes it, the mic hears, and a phone tap wakes it. The antenna needs a trim capacitor: with 22 or 27 pF five boards resonate at 13.3–14.0 MHz, and a Galaxy S22 and the newest iPhone read all the ones tried. Not done: the cell contacts (it has run from a bench supply only), supply ripple, the rest of boards 2–5. |
+| [Rev B firmware](firmware/README.md#rev-b-b1-port) | The spot check, the dosimeter and a new ultrasound hunter mode run on board 1, uncalibrated. The dosimeter's log goes into the NFC tag as an address, so a phone tap opens [a page](https://fob.mui.fi/) that draws the night, with no app and even with the cell dead. A 12 h run ended in auto-off as it should; its log was lost to a button press, so a full night on the page is still to come. |
+| [Rev B case](hardware/b1/case/README.md) | A round stick in three parts (front, back, cell door), all printing without supports. Drawn 2026-12-01, first print next. |
 
-Next steps: confirm a full 12 h dosimeter night, then calibrate at 85–105 dBA against a reference meter. On rev B: fit the cell contacts, finish the bring-up and port the firmware. See [Next](#next).
+Next steps: print the rev B case, then in it: a full dosimeter night read from the tag, the cell contacts and the antenna with the cell in place, and the hunter mode again. Then calibrate at 85–105 dBA against a reference meter. See [Next](#next).
 
 ## How it works
 
@@ -66,6 +68,8 @@ The obvious alternative was a mode switch, but either default misleads someone. 
   - **Auto-off:** after 12 h it stops by itself. A triple click still shows the final dose until the next start.
   - **Double click:** a spot check, which works as usual while the dosimeter runs.
   - **Log:** the latest run, with about one level per minute, stays in flash after the cell is removed. You can read it later through the programmer with `make dose-log` (see [firmware/README.md](firmware/README.md)).
+  - **On rev B, the log is in the NFC tag:** tap the fob with a phone and it opens [fob.mui.fi](https://fob.mui.fi/) with the night drawn, including the dose with and without plugs. The run travels in the address after the `#`, which the browser never sends to the server. After a run that ended by itself, the first long press only shows the dose, so a press to check on it doesn't start a new run over the log.
+- **Click, then hold (2 s) — ultrasound hunter, rev B only.** The bar shows how much sound there is at 22–62 kHz, above human hearing, to find devices that are loud for a cat or a dog: chargers, power supplies, LED drivers, pest repellers. It first measures the room for 0.8 s (green lit), then lights one LED 3 dB above that and one more for every 3 dB, so start it away from the suspects. Any press ends it, or 5 minutes. It stops a running dosimeter. It is a comparison, not a meter: the mic is specified to 20 kHz only. Background: [docs/ultrasound-hunter.md](docs/ultrasound-hunter.md).
 
 The catch is that a keyfob lives in a pocket. A pocket reads 10–20 dB low with the high end rolled off, so a dose collected in a pocket is a comforting lie. The dosimeter doesn't yet detect this. It would need to from the spectrum, since the high-band to low-band energy ratio collapses in a pocket, and then refuse to count those samples and flag the dose as incomplete. For now, clip it to your shoulder or a bag strap, with the mic port uncovered.
 
@@ -115,13 +119,16 @@ A 94 dB pistonphone won't couple to a MEMS port. Calibrate by substitution inste
 ```
 hardware/        KiCad project, generated from the tables in hardware/tools/ (schematic, PCB, JLC outputs)
 hardware/case/   FreeCAD case script, STEP/STL for printing, board geometry it is built from
-hardware/b1/     rev B board (AAA stick, CH32L103, NFC tag): KiCad project, JLC outputs, bring-up log
+hardware/b1/     rev B board (AAA stick, CH32L103, NFC tag): KiCad project, JLC outputs, bring-up log;
+                 hardware/b1/case: its case (FreeCAD script, STEP/STL)
 firmware/        CH32V003 firmware on ch32fun: PDM capture, A-weighting, LAeq, LEDs, standby, dosimeter and its
                  flash log (tools/dose_log.py decodes it); host tests
-firmware/b1/     rev B firmware for the CH32L103: the port of the above, spot check so far
+firmware/b1/     rev B firmware for the CH32L103: spot check, dosimeter with its log in the NFC tag, ultrasound
+                 hunter mode (src/hunter.c); ULTRA=1 captures raw mic bits (tools/ultra_spectrum.py)
 firmware/b1-*/   rev B bring-up tests for the CH32L103: b1-test (LEDs, button, supply, tag, mic),
                  b1-standby (sleep current), b1-fd (wake by a phone's field)
-docs/            part selection, hardware audit, log readout ideas
+docs/            part selection, hardware audit, log readout ideas, rev B notes; docs/index.html is the page a
+                 tap opens (GitHub Pages, fob.mui.fi)
 ```
 
 ## Next
@@ -136,10 +143,12 @@ docs/            part selection, hardware audit, log readout ideas
 - [ ] A calibration procedure anyone can repeat with a known-good meter.
 - [x] Rev B board designed and ordered: [B1](hardware/b1/README.md), an AAA stick with a boost converter, a CH32L103 (hardware multiplier, runs from 1.8 V), a mic port at the tip and an NFC tag for reading the dose log without a programmer ([directions, checked facts, experiments](docs/rev-b.md); [readout ideas](docs/log-readout.md)).
 - [x] Rev B first bring-up on board 1: power from 0.57 V, programming, LEDs, button, Standby (19 µA at 1.5 V), mic, tag and antenna trim, wake by a phone tap ([log](hardware/b1/README.md#bring-up)).
-- [ ] Rev B: fit the cell contacts and run from a real AAA; supply ripple at the mic; bring up boards 2–5.
-- [ ] Rev B: port the metering firmware to the CH32L103 and the new mic, and write the log to the tag. Full-band A-weighting to 20 kHz is the goal there: rev A stops at 11.7 kHz, which reads only ~0.2–0.9 dB low on broadband noise, but high-frequency content is exactly what a listener stops noticing after a few drinks at a club ([band limit](firmware/README.md#signal-chain)).
-- [ ] Rev B: a case for the stick.
-- [ ] Parked: an ultrasound hunter mode, to find devices that are loud above human hearing ([docs/ultrasound-hunter.md](docs/ultrasound-hunter.md)).
+- [x] Rev B: antenna trim on five boards; a Galaxy S22 and the newest iPhone read the tag, the long run address included.
+- [ ] Rev B: fit the cell contacts and run from a real AAA; the antenna with the cell in place; supply ripple at the mic; bring up the rest of boards 2–5.
+- [x] Rev B: port the metering firmware to the CH32L103 and the new mic, and write the log to the tag as an address a phone opens. Uncalibrated.
+- [ ] Rev B: a full dosimeter night read from the tag (the first 12 h run ended in auto-off, but its log was overwritten). Full-band A-weighting to 20 kHz is the goal there: rev A stops at 11.7 kHz, which reads only ~0.2–0.9 dB low on broadband noise, but high-frequency content is exactly what a listener stops noticing after a few drinks at a club ([band limit](firmware/README.md#signal-chain)).
+- [ ] Rev B: a case for the stick. Drawn; first print next.
+- [x] Rev B: an ultrasound hunter mode, to find devices that are loud above human hearing: works on board 1 at 22–62 kHz ([docs/ultrasound-hunter.md](docs/ultrasound-hunter.md)). 80 kHz is out of reach with this mic. Recheck in the case.
 - [ ] Dosimeter: confirm the 12 h auto-off and the flash log over a full night, then occlusion (pocket) detection.
 - [ ] Get a batch into a venue and see if people use them.
 
