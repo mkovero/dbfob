@@ -1078,11 +1078,12 @@ static int button_event(void)
 // measure the room, and the first LED lights HUNT_ABOVE_Q8 above that, each next one HUNT_STEP
 // higher. A fixed floor (-87 dBFS) kept green lit in a quiet room that had ultrasound of its own
 // (it went off with the port blocked), and how quiet a room is cannot be known beforehand (owner,
-// 2026-12-10). So: start it away from the suspects. 5 dB a step: 4 filled the bar close to a
-// known source, 6 left only green and orange lit at a normal distance (board 1, fixed floor).
+// 2026-12-10). So: start it away from the suspects. Steps: with the fixed floor 4 dB filled the
+// bar close to a known source and 6 left only green and orange lit at a normal distance; with
+// the baseline 5 worked, and the owner asked to try 3 (2026-12-10).
 #define HUNT_BASE_BLOCKS 16
 #define HUNT_ABOVE_Q8    (3 * 256)
-#define HUNT_STEP_Q8     (5 * 256)
+#define HUNT_STEP_Q8     (3 * 256)
 // The level is smoothed over about 8 blocks (0.4 s) and the bar redrawn every 4th (0.2 s): block
 // by block it jumped too fast to follow (owner, 2026-12-10).
 #define HUNT_SMOOTH      8
