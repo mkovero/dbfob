@@ -1075,9 +1075,14 @@ static int button_event(void)
 #define HUNT_MAX_MS      (5 * 60 * 1000UL)
 #define HUNT_SKIP        512                             // filter settling, in 281 kS/s samples (1.8 ms)
 // BRINGUP: board 1 read -88 to -90 dBFS in a quiet room and -75 next to a source (2026-12-10).
-// The first LED lights at the floor, each next one 4 dB higher.
+// The first LED lights at the floor, each next one HUNT_STEP higher. 4 dB filled the bar close to
+// a known source (owner, 2026-12-10): 6.
 #define HUNT_FLOOR_Q8    (-86 * 256)
-#define HUNT_STEP_Q8     (4 * 256)
+#define HUNT_STEP_Q8     (6 * 256)
+// The level is smoothed over about 8 blocks (0.4 s) and the bar redrawn every 4th (0.2 s): block
+// by block it jumped too fast to follow (owner, 2026-12-10).
+#define HUNT_SMOOTH      8
+#define HUNT_SHOW_EVERY  4
 #define HUNT_CLK_HZ      72000000U
 
 static void hunter(void)
@@ -1098,24 +1103,25 @@ static void hunter(void)
 	Delay_Ms(SETTLE_MS * 3);
 	uint64_t elapsed = 0;
 	uint32_t t = ticks(), blocks = 0;
-	int shown = 0, quiet = 0;
-	int ended = 0;
+	int32_t smooth = INT32_MIN;
+	int shown = 0, ended = 0;
 	while (!ended && elapsed < (uint64_t)HUNT_MAX_MS * (HUNT_CLK_HZ / 1000)) {
 		ultra_pos = 0;
 		while (ultra_pos < ULTRA_BYTES) if (pressed()) { ended = 1; break; }
 		if (ended) { ultra_pos = ULTRA_BYTES; break; }
 		int32_t db = hunter_level_q8(ultra_buf, ULTRA_BYTES, HUNT_SKIP);
-		int n = db == INT32_MIN || db < HUNT_FLOOR_Q8 ? 0 : 1 + (db - HUNT_FLOOR_Q8) / HUNT_STEP_Q8;
-		if (n > 4) n = 4;
-		// Up at once, down one LED every 4 blocks: a brief source stays visible a moment
-		if (n >= shown) { shown = n; quiet = 0; }
-		else if (++quiet >= 4) { shown--; quiet = 0; }
-		// Nothing above the floor: a short green blink about once a second says the mode is on
+		if (db == INT32_MIN) db = HUNT_FLOOR_Q8 - 20 * 256;  // silence (no bits changing): far below the floor
+		// Exponential average in dB, the first block taken as it is
+		smooth = smooth == INT32_MIN ? db : smooth + (db - smooth) / HUNT_SMOOTH;
+		blocks++;
+		if (blocks % HUNT_SHOW_EVERY) continue;
+		int n = smooth < HUNT_FLOOR_Q8 ? 0 : 1 + (smooth - HUNT_FLOOR_Q8) / HUNT_STEP_Q8;
+		shown = n > 4 ? 4 : n;
+		// Nothing above the floor: a short green blink about every 1.5 s says the mode is on
 		if (shown) leds_bar(shown, duty);
 		else led_set((blocks & 31) == 0 ? LED_G : LED_NONE, duty);
-		blocks++;
 #ifdef DBFOB_DEBUG_PRINTF
-		printf("hunt"); print_q8("dBFS", db); printf(" bar=%d\n", n);
+		printf("hunt"); print_q8("dBFS", smooth); printf(" bar=%d\n", shown);
 #endif
 		uint32_t now = ticks();
 		elapsed += now - t;
