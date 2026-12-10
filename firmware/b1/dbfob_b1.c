@@ -28,6 +28,7 @@
 #include "ch32fun.h"
 #include <stdio.h>
 #include "dsp.h"
+#include "hunter.h"
 
 // ---- measurement -----------------------------------------------------------------------------
 #define FS_OUT_HZ_X2      46875          // 2 x 23,437.5 S/s
@@ -105,18 +106,36 @@ static uint8_t pdm[128];                 // DMA ring: two halves of 64 bytes = 8
 static volatile uint32_t isr_cycles, overruns;
 static volatile uint8_t capturing;
 static uint32_t mic_presc = SPI_BaudRatePrescaler_16;     // 1.5 MHz; the ultrasound capture also uses 8 (3 MHz)
-#ifdef ULTRA_RAW
-// make flash ULTRA=1 PRINTF=debug: raw PDM bits for tools/ultra_spectrum.py (above 20 kHz)
-#define ULTRA_BYTES 8192                                  // 21.8 ms at 3 MHz, 43.7 ms at 1.5 MHz
+// A block of raw PDM bytes: hunter mode's input, and the ULTRA=1 capture's
+// (tools/ultra_spectrum.py). 8 KB = 14.6 ms at 4.5 MHz.
+#define ULTRA_BYTES 8192
 static uint8_t ultra_buf[ULTRA_BYTES];
 static volatile uint32_t ultra_pos = ULTRA_BYTES;         // < ULTRA_BYTES: the ISR is copying
 static void ultra_copy(const uint8_t *b)
 {
 	for (int i = 0; i < 64 && ultra_pos < ULTRA_BYTES; i++) ultra_buf[ultra_pos++] = b[i];
 }
-#endif
 
 static uint32_t ticks(void) { return (uint32_t)SysTick->CNT; }
+
+// The core clock, switched at run time: HSI 8 MHz x mul through the PLL. 24 MHz (x3) is what the
+// build is for: Delay_Ms and the UART are timed for it, so at x9 a Delay_Ms(n) lasts n/3 ms. Flash
+// needs one wait state above 40 MHz: set before speeding up, cleared after slowing down.
+static void core_mul(uint32_t mul)
+{
+	uint32_t bits = mul == 9 ? RCC_PLLMULL9 : RCC_PLLMULL3;
+	RCC->CFGR0 = (RCC->CFGR0 & ~RCC_SW) | RCC_SW_HSI;
+	while (RCC->CFGR0 & RCC_SWS);
+	RCC->CTLR &= ~RCC_PLLON;
+	while (RCC->CTLR & RCC_PLLRDY);
+	if (mul > 5) FLASH->ACTLR = (FLASH->ACTLR & ~FLASH_ACTLR_LATENCY) | FLASH_ACTLR_LATENCY_1;
+	RCC->CFGR0 = (RCC->CFGR0 & ~RCC_PLLMULL) | bits;
+	RCC->CTLR |= RCC_PLLON;
+	while (!(RCC->CTLR & RCC_PLLRDY));
+	RCC->CFGR0 = (RCC->CFGR0 & ~RCC_SW) | RCC_SW_PLL;
+	while ((RCC->CFGR0 & RCC_SWS) != 0x08);
+	if (mul <= 5) FLASH->ACTLR &= ~FLASH_ACTLR_LATENCY;
+}
 
 // ---- PDM capture: SPI1 RX-only master + DMA1 channel 2 ---------------------------------------
 void DMA1_Channel2_IRQHandler(void) __attribute__((interrupt));
@@ -126,12 +145,10 @@ void DMA1_Channel2_IRQHandler(void)
 	uint32_t f = DMA1->INTFR;
 	DMA1->INTFCR = DMA1_IT_GL2 | DMA1_IT_HT2 | DMA1_IT_TC2;
 	if ((f & DMA1_IT_HT2) && (f & DMA1_IT_TC2)) overruns++;   // both halves done: we fell behind
-#ifdef ULTRA_RAW
 	if (ultra_pos < ULTRA_BYTES) {
 		if (f & DMA1_IT_HT2) ultra_copy(pdm);
 		if (f & DMA1_IT_TC2) ultra_copy(pdm + 64);
 	} else
-#endif
 	if (capturing) {
 		if (f & DMA1_IT_HT2) dsp_feed((dsp_t *)&dsp, pdm, 64);
 		if (f & DMA1_IT_TC2) dsp_feed((dsp_t *)&dsp, pdm + 64, 64);
@@ -654,25 +671,6 @@ static void tag_demo(void)
 #endif
 
 #ifdef ULTRA_RAW
-// The core clock, switched at run time: HSI 8 MHz x mul through the PLL. 24 MHz (x3) is what the
-// build is for: Delay_Ms and the UART are timed for it, so at x9 a Delay_Ms(n) lasts n/3 ms. Flash
-// needs one wait state above 40 MHz: set before speeding up, cleared after slowing down.
-static void core_mul(uint32_t mul)
-{
-	uint32_t bits = mul == 9 ? RCC_PLLMULL9 : RCC_PLLMULL3;
-	RCC->CFGR0 = (RCC->CFGR0 & ~RCC_SW) | RCC_SW_HSI;
-	while (RCC->CFGR0 & RCC_SWS);
-	RCC->CTLR &= ~RCC_PLLON;
-	while (RCC->CTLR & RCC_PLLRDY);
-	if (mul > 5) FLASH->ACTLR = (FLASH->ACTLR & ~FLASH_ACTLR_LATENCY) | FLASH_ACTLR_LATENCY_1;
-	RCC->CFGR0 = (RCC->CFGR0 & ~RCC_PLLMULL) | bits;
-	RCC->CTLR |= RCC_PLLON;
-	while (!(RCC->CTLR & RCC_PLLRDY));
-	RCC->CFGR0 = (RCC->CFGR0 & ~RCC_SW) | RCC_SW_PLL;
-	while ((RCC->CFGR0 & RCC_SWS) != 0x08);
-	if (mul <= 5) FLASH->ACTLR &= ~FLASH_ACTLR_LATENCY;
-}
-
 // One capture: the mic's raw bits at core / presc, LEDs off or lit, printed as hex lines.
 // mul 9: 72 MHz core, so prescaler 16 gives 4.5 MHz (the mic allows 4.8); the LED PWM is then
 // 72 kHz instead of 24.
@@ -1033,7 +1031,7 @@ static void dose_show(void)
 }
 
 // ---- button ----------------------------------------------------------------------------------
-enum { EV_NONE, EV_SINGLE, EV_DOUBLE, EV_TRIPLE, EV_LONG };
+enum { EV_NONE, EV_SINGLE, EV_DOUBLE, EV_TRIPLE, EV_LONG, EV_HUNT };
 static int pressed(void) { return funDigitalRead(PA0); }
 
 // Wait for the button to be let go, but not for ever: awake, the board draws several mA, so a
@@ -1054,7 +1052,7 @@ static int button_event(void)
 		uint32_t ms = 0;
 		for (; pressed(); ms += 5) {
 			btn_ms[2 * clicks - 2] = ms + 5;
-			if (ms >= LONG_PRESS_MS) return clicks == 1 ? EV_LONG : EV_NONE;
+			if (ms >= LONG_PRESS_MS) return clicks == 1 ? EV_LONG : clicks == 2 ? EV_HUNT : EV_NONE;   // EV_HUNT: click, then hold
 			Delay_Ms(5);
 		}
 		if (ms > CLICK_MAX_MS) return EV_NONE;                // neither a click nor a long press
@@ -1065,6 +1063,71 @@ static int button_event(void)
 		if (pressed()) Delay_Ms(DEBOUNCE_MS);
 		if (!pressed()) return clicks == 1 ? EV_SINGLE : EV_DOUBLE;
 	}
+}
+
+// ---- hunter mode: ultrasound on the bar ------------------------------------------------------
+// Click, then press and hold 2 s: the bar shows how much sound there is at 22-62 kHz, above
+// hearing (docs/ultrasound-hunter.md), to walk round and find what is loud for a cat. Any press
+// ends it, or HUNT_MAX_MS. A dosimeter run is stopped first, as a long press would.
+// The core runs at 72 MHz meanwhile, for a 4.5 MHz mic clock (72 / 16): the mic's own noise then
+// stays low up to about 68 kHz, where at the meter's clocks it rises from 25 or 45 kHz. Blocks of
+// 14.6 ms are captured and then processed (src/hunter.c), a few updates a second.
+#define HUNT_MAX_MS      (5 * 60 * 1000UL)
+#define HUNT_SKIP        512                             // filter settling, in 281 kS/s samples (1.8 ms)
+// BRINGUP: board 1 read -88 to -90 dBFS in a quiet room and -75 next to a source (2026-12-10).
+// The first LED lights at the floor, each next one 4 dB higher.
+#define HUNT_FLOOR_Q8    (-86 * 256)
+#define HUNT_STEP_Q8     (4 * 256)
+#define HUNT_CLK_HZ      72000000U
+
+static void hunter(void)
+{
+	if (dose.state == DOSE_ON) {
+		dose_log_end(END_STOPPED);
+		dose_stop(DOSE_OFF);
+		dose_print("stop (hunter)");
+	}
+	uint32_t duty = duty_for_light(light_mv());
+	for (int n = 1; n <= 4; n++) { leds_bar(n, duty); Delay_Ms(60); }   // acknowledge: a quick sweep up
+	leds_bar(0, 0);
+	printf("hunter on\n");
+	wait_release();
+	core_mul(9);                                              // Delay_Ms(n) lasts n/3 ms from here
+	mic_presc = SPI_BaudRatePrescaler_16;
+	mic_start();
+	Delay_Ms(SETTLE_MS * 3);
+	uint64_t elapsed = 0;
+	uint32_t t = ticks(), blocks = 0;
+	int shown = 0, quiet = 0;
+	int ended = 0;
+	while (!ended && elapsed < (uint64_t)HUNT_MAX_MS * (HUNT_CLK_HZ / 1000)) {
+		ultra_pos = 0;
+		while (ultra_pos < ULTRA_BYTES) if (pressed()) { ended = 1; break; }
+		if (ended) { ultra_pos = ULTRA_BYTES; break; }
+		int32_t db = hunter_level_q8(ultra_buf, ULTRA_BYTES, HUNT_SKIP);
+		int n = db == INT32_MIN || db < HUNT_FLOOR_Q8 ? 0 : 1 + (db - HUNT_FLOOR_Q8) / HUNT_STEP_Q8;
+		if (n > 4) n = 4;
+		// Up at once, down one LED every 4 blocks: a brief source stays visible a moment
+		if (n >= shown) { shown = n; quiet = 0; }
+		else if (++quiet >= 4) { shown--; quiet = 0; }
+		// Nothing above the floor: a short green blink about once a second says the mode is on
+		if (shown) leds_bar(shown, duty);
+		else led_set((blocks & 31) == 0 ? LED_G : LED_NONE, duty);
+		blocks++;
+#ifdef DBFOB_DEBUG_PRINTF
+		printf("hunt"); print_q8("dBFS", db); printf(" bar=%d\n", n);
+#endif
+		uint32_t now = ticks();
+		elapsed += now - t;
+		t = now;
+	}
+	mic_stop();
+	core_mul(3);
+	mic_presc = SPI_BaudRatePrescaler_16;
+	leds_bar(0, 0);
+	for (int n = 4; n >= 1; n--) { leds_bar(n, duty); Delay_Ms(60); }   // and down when it ends
+	leds_bar(0, 0);
+	printf("hunter off after %lu blocks\n", (unsigned long)blocks);
 }
 
 // ---- power -----------------------------------------------------------------------------------
@@ -1208,6 +1271,7 @@ int main(void)
 		case EV_DOUBLE: spot_check(); break;
 #endif
 		case EV_TRIPLE: if (dose.state != DOSE_OFF) dose_show(); break;
+		case EV_HUNT: hunter(); break;
 		case EV_LONG:
 			if (dose.state == DOSE_ON) {
 				// stop: the bar empties R -> G

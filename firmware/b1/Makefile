@@ -23,7 +23,7 @@ all : build
 TARGET := dbfob_b1
 TARGET_MCU := CH32L103
 TARGET_MCU_PACKAGE := CH32L103F8U6
-ADDITIONAL_C_FILES := ../src/dsp.c
+ADDITIONAL_C_FILES := ../src/dsp.c ../src/hunter.c
 EXTRA_CFLAGS := -I../src
 ifeq ($(CPHA),1)
 EXTRA_CFLAGS += -DMIC_CPHA=1

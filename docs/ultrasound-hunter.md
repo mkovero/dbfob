@@ -1,6 +1,6 @@
 # Parked idea: ultrasound hunter mode
 
-**Status: step 1 done (2026-12-10): 20–65 kHz usable at a 4.5 MHz mic clock (core at 72 MHz); 80 kHz is not, with this mic.** Parked 2026-12-01; picked up while the overnight runs wait for the case. `make flash ULTRA=1 PRINTF=debug` in `firmware/b1` captures the mic's raw bits at 3 and 1.5 MHz, and `firmware/tools/ultra_spectrum.py` turns them into band levels and a spectrum (checked on a synthetic sigma-delta stream: a −40 dBFS tone at 40 kHz reads −40 dBFS).
+**Status: step 1 done (2026-12-10): 20–65 kHz usable at a 4.5 MHz mic clock (core at 72 MHz); 80 kHz is not, with this mic.** **Hunter mode built (2026-12-10), not yet run on a board:** see [firmware/README.md](../firmware/README.md#rev-b-b1-port). Parked 2026-12-01; picked up while the overnight runs wait for the case. `make flash ULTRA=1 PRINTF=debug` in `firmware/b1` captures the mic's raw bits at 3 and 1.5 MHz, and `firmware/tools/ultra_spectrum.py` turns them into band levels and a spectrum (checked on a synthetic sigma-delta stream: a −40 dBFS tone at 40 kHz reads −40 dBFS).
 
 ## The idea
 
