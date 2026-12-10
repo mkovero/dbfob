@@ -64,6 +64,8 @@ The mic's 0.6 mm sound hole comes out on the board's back, 4.36 mm from the boar
 
 PETG, 0.2 mm layers, 0.4 mm nozzle, no supports, elephant's foot compensation on (0.2 mm). The STLs are already in print orientation.
 
+Any slicer will do. In Ultimaker Cura: Generate Support off, Initial Layer Horizontal Expansion −0.2 mm (its elephant's foot compensation), Print Thin Walls on (keeps the thin skin around the funnel), a 5 mm brim for the door; PETG on a glass plate wants glue stick as a release layer. Estimate, not sliced: about 11.6 cm³ (15 g PETG) for all three, roughly 1.5–2.5 h on one plate; the 58 mm door's small layers set the pace once the shells are done.
+
 | File | As printed | Watch |
 |---|---|---|
 | `b1-case-front.stl` | front face down | LED windows, button slot and the 45° start of the shoulder are on the first layers |
