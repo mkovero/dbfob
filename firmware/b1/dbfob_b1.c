@@ -1074,11 +1074,14 @@ static int button_event(void)
 // 14.6 ms are captured and then processed (src/hunter.c), a few updates a second.
 #define HUNT_MAX_MS      (5 * 60 * 1000UL)
 #define HUNT_SKIP        512                             // filter settling, in 281 kS/s samples (1.8 ms)
-// BRINGUP: board 1 read -88 to -90 dBFS in a quiet room and -75 next to a source (2026-12-10).
-// The first LED lights at the floor, each next one HUNT_STEP higher. 4 dB filled the bar close to
-// a known source (owner, 2026-12-10); 6 left only green and orange lit at a normal distance: 5,
-// with the floor 1 dB lower (still above the quiet room's -88 to -90 after smoothing).
-#define HUNT_FLOOR_Q8    (-87 * 256)
+// The bar compares with where the mode was started: the first HUNT_BASE_BLOCKS (0.8 s, green lit)
+// measure the room, and the first LED lights HUNT_ABOVE_Q8 above that, each next one HUNT_STEP
+// higher. A fixed floor (-87 dBFS) kept green lit in a quiet room that had ultrasound of its own
+// (it went off with the port blocked), and how quiet a room is cannot be known beforehand (owner,
+// 2026-12-10). So: start it away from the suspects. 5 dB a step: 4 filled the bar close to a
+// known source, 6 left only green and orange lit at a normal distance (board 1, fixed floor).
+#define HUNT_BASE_BLOCKS 16
+#define HUNT_ABOVE_Q8    (3 * 256)
 #define HUNT_STEP_Q8     (5 * 256)
 // The level is smoothed over about 8 blocks (0.4 s) and the bar redrawn every 4th (0.2 s): block
 // by block it jumped too fast to follow (owner, 2026-12-10).
@@ -1104,19 +1107,31 @@ static void hunter(void)
 	Delay_Ms(SETTLE_MS * 3);
 	uint64_t elapsed = 0;
 	uint32_t t = ticks(), blocks = 0;
-	int32_t smooth = INT32_MIN;
+	int32_t smooth = INT32_MIN, first = 0, base = 0;
 	int shown = 0, ended = 0;
+	led_set(LED_G, duty);                                    // green: measuring the room
 	while (!ended && elapsed < (uint64_t)HUNT_MAX_MS * (HUNT_CLK_HZ / 1000)) {
 		ultra_pos = 0;
 		while (ultra_pos < ULTRA_BYTES) if (pressed()) { ended = 1; break; }
 		if (ended) { ultra_pos = ULTRA_BYTES; break; }
 		int32_t db = hunter_level_q8(ultra_buf, ULTRA_BYTES, HUNT_SKIP);
-		if (db == INT32_MIN) db = HUNT_FLOOR_Q8 - 20 * 256;  // silence (no bits changing): far below the floor
+		if (db == INT32_MIN) db = -120 * 256;                 // silence (no bits changing)
 		// Exponential average in dB, the first block taken as it is
 		smooth = smooth == INT32_MIN ? db : smooth + (db - smooth) / HUNT_SMOOTH;
 		blocks++;
+		if (blocks <= HUNT_BASE_BLOCKS) {
+			base += db / HUNT_BASE_BLOCKS;
+			if (blocks < HUNT_BASE_BLOCKS) continue;
+			first = base + HUNT_ABOVE_Q8;
+			smooth = base;
+			led_set(LED_NONE, 0);
+#ifdef DBFOB_DEBUG_PRINTF                                         // the UART's baud is wrong at 72 MHz
+			printf("hunt"); print_q8("baseline", base); print_q8("first_led", first); printf("\n");
+#endif
+			continue;
+		}
 		if (blocks % HUNT_SHOW_EVERY) continue;
-		int n = smooth < HUNT_FLOOR_Q8 ? 0 : 1 + (smooth - HUNT_FLOOR_Q8) / HUNT_STEP_Q8;
+		int n = smooth < first ? 0 : 1 + (smooth - first) / HUNT_STEP_Q8;
 		shown = n > 4 ? 4 : n;
 		// Nothing above the floor: a short green blink about every 1.5 s says the mode is on
 		if (shown) leds_bar(shown, duty);
