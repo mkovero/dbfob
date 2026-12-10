@@ -57,8 +57,6 @@ Core at 72 MHz during each capture only (72 / 16 = 4.5 MHz; the mic allows 4.8),
 
 So hunter mode runs at 72 MHz with a 4.5 MHz mic clock, and its band is about 20 to 65 kHz.
 
-At 3 MHz the band would be about 20–40 kHz; the second capture below widens it.
-
 ## Proposed use (owner, 2026-12-09) and its catches
 
 Owner's proposal: a gesture turns hunter mode on, any press returns to normal mode, and the bar shows the ultrasound level against a zero point. Catches:
