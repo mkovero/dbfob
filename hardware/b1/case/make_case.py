@@ -357,15 +357,18 @@ def export(doc, out_dir):
     # All three on one plate, 5 mm apart: the part files all start at the origin, and a slicer
     # that keeps file positions prints them inside each other (it happened, 2026-12-11).
     plate, y = [], 0.0
-    for name, shp in as_printed(doc).items():
+    for name, shp in as_printed(doc).items():          # front, back, door
         s = shp.copy()
         bb = s.optimalBoundingBox()                  # BoundBox is loose on curved faces (0.4 mm in z)
         s.translate(App.Vector(0, y - bb.YMin, 0))   # already on the bed in print orientation
         plate.append(s)
         y += bb.YLength + 5.0
-    base = os.path.join(out_dir, 'b1-case-plate')
-    MeshPart.meshFromShape(Shape=Part.makeCompound(plate), LinearDeflection=0.02, AngularDeflection=0.15).write(base + '.stl')
-    files.append(base + '.stl')
+    # and the two shells alone: the door is the slow part (58 mm of small layers) and needs the
+    # cell contacts to be tried, so a quick fit print can leave it out
+    for base, parts in (('b1-case-plate', plate), ('b1-case-shells', plate[:2])):
+        base = os.path.join(out_dir, base)
+        MeshPart.meshFromShape(Shape=Part.makeCompound(parts), LinearDeflection=0.02, AngularDeflection=0.15).write(base + '.stl')
+        files.append(base + '.stl')
     return files
 
 
