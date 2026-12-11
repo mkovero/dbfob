@@ -2,7 +2,8 @@
 # the B1 stick from board_geometry.json (gen_geometry.py), checks the fit, and exports.
 #
 # Run inside FreeCAD (GUI or freecadcmd, see export_all.py). The design and its numbers are in
-# README.md. Made for FDM on a 0.4 mm nozzle: every part prints without supports.
+# README.md. Made for FDM on a 0.4 mm nozzle: every part prints without supports. PROCESS = 'sla'
+# (export_all.py: PROCS=sla) tightens the clearances for a resin printer; the shapes stay the same.
 #
 # Frame: x along the stick from the mic tip, y across it, z = 0 at the board's back face. The
 # parts stand on the front (z > 0), the AAA cell lies on the back (z < 0).
@@ -88,6 +89,17 @@ SLOT, TONGUE_T, NUB_D, NUB_GAP = 0.8, 0.8, 2.5, 0.2
 DIMPLE_D, DIMPLE_DEPTH = 4.0, 0.4
 RIB = 0.6                   # the front holds the board within RIB of its edge
 RIB_CL = 0.25               # ... but stays this far from any part
+
+# SLA (tough resin, 0.05 mm layers): holes and gaps print true, so the FDM allowances come off.
+# The snap bead shrinks with its groove's clearance, so it still goes 0.15 mm in.
+PROCESS = globals().get('PROCESS', 'fdm')
+SLA = PROCESS == 'sla'
+if SLA:
+    CL = 0.15
+    LIP_CL, SNAP_R = 0.1, 0.25
+    SKIRT_CL, DOOR_END_CL, TOE_CL = 0.08, 0.1, 0.1
+    SCREW_CLEAR, SCREW_PILOT = 2.3, 1.7
+    SLOT, NUB_GAP = 0.6, 0.1
 
 
 # ---- helpers --------------------------------------------------------------------------------
@@ -350,7 +362,7 @@ def export(doc, out_dir):
     os.makedirs(out_dir, exist_ok=True)
     files = []
     for name, shp in as_printed(doc).items():
-        base = os.path.join(out_dir, f'b1-case-{name.lower()}')
+        base = os.path.join(out_dir, f'b1-case-{name.lower()}' + ('-sla' if SLA else ''))
         shp.exportStep(base + '.step')
         MeshPart.meshFromShape(Shape=shp, LinearDeflection=0.02, AngularDeflection=0.15).write(base + '.stl')
         files += [base + '.step', base + '.stl']
@@ -365,6 +377,8 @@ def export(doc, out_dir):
         y += bb.YLength + 5.0
     # and the two shells alone: the door is the slow part (58 mm of small layers) and needs the
     # cell contacts to be tried, so a quick fit print can leave it out
+    if SLA:                                  # a resin slicer places and supports each part itself
+        return files
     for base, parts in (('b1-case-plate', plate), ('b1-case-shells', plate[:2])):
         base = os.path.join(out_dir, base)
         MeshPart.meshFromShape(Shape=Part.makeCompound(parts), LinearDeflection=0.02, AngularDeflection=0.15).write(base + '.stl')
@@ -393,6 +407,7 @@ def build(doc_name='b1_case'):
     vol = lambda a, b: round(a.common(b).Volume, 3)
     bb = front.fuse(back).fuse(dr).optimalBoundingBox(False, False)
     report = {
+        'process': PROCESS,
         'outer_mm': [round(bb.XLength, 2), round(bb.YLength, 2), round(bb.ZLength, 2)],
         'volume_mm3': {'front': round(front.Volume), 'back': round(back.Volume), 'door': round(dr.Volume)},
         'valid': [front.isValid(), back.isValid(), dr.isValid()],

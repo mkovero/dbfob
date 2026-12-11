@@ -7,7 +7,7 @@ A case for the [B1 stick](../README.md) in three printed parts: a **front shell*
 
 **Status: drawn 2026-12-01, not printed yet.** The fit is checked against the board model only; the cell contacts (MY-AAA-07) are modelled from the datasheet drawing. See [Open until the first print](#open-until-the-first-print). (Other drawings are in git: a thin tip blade with the port on the back and a step up to the cell, `dc8ba71`; a flat tongue with a dish for the port and a slope up to the cell, `7085b69`. The dish was dropped: in a pocket it is a scoop for lint, with the mic at its bottom, and its response is no better.)
 
-Made for FDM on a Prusa MK2.5S (0.4 mm nozzle): **every part prints without supports**, and the faces that matter lie on the bed or face up.
+Made for FDM on a Prusa MK2.5S (0.4 mm nozzle): **every part prints without supports**, and the faces that matter lie on the bed or face up. An **SLA build** (`*-sla.stl`) has the same shapes with tighter clearances, for a resin printer: [SLA](#sla).
 
 Coordinates: x along the stick from the mic tip, y across it, z = 0 at the board's back face. Parts are on the front (z > 0), the cell on the back (z < 0).
 
@@ -18,7 +18,7 @@ Coordinates: x along the stick from the mic tip, y across it, z = 0 at the board
 | Item | Value | Source |
 |---|---|---|
 | Outer size | 87.8 × 15.0 × 17.9 mm | `make_case.py` report |
-| Board | 78.5 × 10.5 × 1.6 mm, 0.3 mm to the pocket wall | layout |
+| Board | 78.5 × 10.5 × 1.6 mm, 0.3 mm to the pocket wall (SLA 0.15) | layout |
 | Tallest part on the front | SW1, 1.5 mm; 1.9 mm of room, 1.2 mm front face | datasheets |
 | Cell | AAA, 10.5 × 44.5 mm max, axis 5.65 mm behind the board (the contact's dimple), 0.35 mm of room all round | MY-AAA-07 drawing |
 | Walls | 1.95 mm sides, 1.9 mm door, 1.2 mm front face | |
@@ -84,6 +84,25 @@ The port's walls are upright or at 45°. Its closed end and the skin over it thi
 
 The felt plug: 9.0 mm wide, 3.0 mm of upright sides, then a 45° point, 7.5 mm high in all (`felt_plug_mm` in the report). Cut it with a blade around a paper template.
 
+### SLA
+
+The first FDM print (PETG, a library's printer, 2026-12-11) came out rough. The `*-sla` files are for a resin printer, made with an Elegoo Mars 5 Ultra in mind (153 × 78 × 165 mm build volume: each part fits in any orientation). Same shapes, with the FDM allowances taken off:
+
+| | FDM | SLA |
+|---|---|---|
+| Board to pocket wall (`CL`) | 0.3 | 0.15 |
+| Lip groove clearance (`LIP_CL`), snap bead (`SNAP_R`) | 0.15, 0.3 | 0.1, 0.25 (still 0.15 mm in) |
+| Door: skirt / ends / toe | 0.1 / 0.15 / 0.15 | 0.08 / 0.1 / 0.1 |
+| Screw clearance / pilot | Ø2.4 / Ø1.8 | Ø2.3 / Ø1.7 |
+| Button slot / nub above SW1 | 0.8 / 0.2 | 0.6 / 0.1 |
+
+- **Resin: tough or ABS-like, not standard.** Standard resin is brittle: the snap lips, the button's hinge (about 0.4 % strain) and the thread-forming screws would crack it. Same as rev A.
+- **Layers 0.05 mm.** Let the slicer (Chitubox, Lychee or Elegoo's own) place and support each part; the files are in the FDM print orientation, which is only a starting point.
+- **Tilt each part 30–45°**, so no layer is a big flat area and no cup seals against the film: the front shell is a long open tray.
+- **Supports only on the outside, the cosmetic faces:** the front's face and shoulder, the back shell's round barrel, the door's round outside. Keep them off everything that fits: the board pocket and its ribs, the back shell's flat face around the port (it seals on the board), the lips and their grooves, the door's skirts, beads, toe and tab. Light tips (0.3–0.4 mm), sand the marks.
+- **Wash, then cure fully before trying the fit.** Resin shrinks about 0.5–1 % in curing. If the board won't drop in, scale X and Y by +0.5 % in the slicer rather than changing the model, and tell the model which way it went.
+- **Screws:** drive them in slowly the first time, and don't overtighten into resin. Heat-set inserts don't work in it.
+
 ## Assembly
 
 1. Solder the two contacts, + towards the tail. Lay the board in the front shell, parts down.
@@ -115,7 +134,7 @@ The felt plug: 9.0 mm wide, 3.0 mm of upright sides, then a 45° point, 7.5 mm h
 ```sh
 cd hardware/b1/case
 python3 gen_geometry.py                  # only after a layout change
-freecadcmd export_all.py                 # report + b1-case-*.step / .stl
+freecadcmd export_all.py                 # report + b1-case-*.step / .stl, FDM and SLA (PROCS=fdm for one)
 freecadcmd preview.py                    # preview-*.png
 ```
 
