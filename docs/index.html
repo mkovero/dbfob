@@ -41,9 +41,10 @@
   p.note { color: var(--dim); font-size: .85rem; margin: 16px 0 0; }
   /* a fresh spot check: the whole first screen, readable at arm's length in a dark club */
   .now { min-height: 100svh; display: flex; flex-direction: column; justify-content: center; align-items: center;
-         text-align: center; color: #000; padding: 4svh 4vw; margin-bottom: 20px; font-weight: 700; line-height: 1; }
-  .now.green { background: #34a845; } .now.yellow { background: #f5d21c; }
-  .now.orange { background: #f5891c; } .now.red { background: #e5332a; }
+         text-align: center; background: #000; color: #9a9a9a; padding: 4svh 4vw; margin-bottom: 20px;
+         font-weight: 700; line-height: 1; }
+  /* black screen, the level in its band's colour: no glare in a dark room */
+  .now .green { color: #2fbf45; } .now .yellow { color: #f2cc00; } .now .orange { color: #ff8a1a; } .now .red { color: #ff3b2f; }
   .now .num { font-size: min(64vw, 46svh); letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
   .now .unit { font-size: min(11vw, 8svh); margin-top: 1svh; }
   .now .plug { font-size: min(7.5vw, 5svh); margin-top: 5svh; font-weight: 650; }
@@ -195,14 +196,14 @@ function show() {
   const plugLv = sp && sp.level !== null ? (sp.level - PLUG_DB) + (sp.level >= 100 ? '+' : '') : null;   // 100+ is a lower bound
   if (sp && sp.fresh && sp.level !== null) {
     const now = document.createElement('div');
-    now.className = 'now ' + band(sp.level);
+    now.className = 'now';
     now.setAttribute('role', 'status');
     const line = (cls, text) => now.append(Object.assign(document.createElement('div'), { className: cls, textContent: text }));
-    line('num', lv(sp.level));
+    line('num ' + band(sp.level), lv(sp.level));
     const len = String(lv(sp.level)).length;
     if (len > 2) now.lastChild.style.fontSize = `min(${Math.floor(140 / len)}vw, 46svh)`;   // 100+ fits the width
-    line('unit', 'dBA · ' + band(sp.level).toUpperCase());
-    line('plug', `with earplugs ${plugLv} · ${band(sp.level - PLUG_DB)}`);
+    line('unit ' + band(sp.level), 'dBA · ' + band(sp.level).toUpperCase());
+    line('plug ' + band(sp.level - PLUG_DB), `with earplugs ${plugLv} · ${band(sp.level - PLUG_DB)}`);
     line('more', 'spot check, under a minute ago' + (run.none ? '' : ' · scroll for the dosimeter'));
     document.querySelector('main').before(now);
   } else if (sp) {
