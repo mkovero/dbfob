@@ -39,12 +39,15 @@
   .key i { display: inline-block; width: 18px; height: 0; vertical-align: middle; margin: 0 4px 0 10px; border-top: 2px solid; }
   .key i:first-child { margin-left: 0; }
   p.note { color: var(--dim); font-size: .85rem; margin: 16px 0 0; }
-  .now { border-radius: 10px; padding: 12px 14px 14px; margin: 0 0 22px; border: 1px solid var(--line); }
-  .now span { color: var(--dim); font-size: .85rem; }
-  .now b { display: block; font-size: 3.6rem; line-height: 1.05; font-weight: 700; font-variant-numeric: tabular-nums; margin: 2px 0 4px; }
-  .now b small { font-size: 1.4rem; font-weight: 600; }
-  .now.green { background: var(--green); } .now.yellow { background: var(--yellow); }
-  .now.orange { background: var(--orange); } .now.red { background: var(--red); }
+  /* a fresh spot check: the whole first screen, readable at arm's length in a dark club */
+  .now { min-height: 100svh; display: flex; flex-direction: column; justify-content: center; align-items: center;
+         text-align: center; color: #000; padding: 4svh 4vw; margin-bottom: 20px; font-weight: 700; line-height: 1; }
+  .now.green { background: #34a845; } .now.yellow { background: #f5d21c; }
+  .now.orange { background: #f5891c; } .now.red { background: #e5332a; }
+  .now .num { font-size: min(64vw, 46svh); letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+  .now .unit { font-size: min(11vw, 8svh); margin-top: 1svh; }
+  .now .plug { font-size: min(7.5vw, 5svh); margin-top: 5svh; font-weight: 650; }
+  .now .more { font-size: min(4.5vw, 3svh); margin-top: 5svh; font-weight: 500; opacity: .75; }
   .running { font-weight: 650; margin: 0 0 6px; }
   .running::before { content: ""; display: inline-block; width: .6em; height: .6em; border-radius: 50%;
                      background: var(--ok); margin-right: .45em; vertical-align: .05em; }
@@ -179,6 +182,7 @@ function chart(run, st) {
 function show() {
   const out = document.getElementById('out');
   out.textContent = '';
+  document.querySelectorAll('.now').forEach(n => n.remove());
   const add = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls;
     if (text !== undefined) n.textContent = text; out.append(n); return n; };
   const frag = decodeURIComponent(location.hash.slice(1));
@@ -188,22 +192,26 @@ function show() {
   // the spot check: first and large while it is fresh (under a minute old), else a line after the run
   const sp = run.spot, band = l => BANDS.find(([hi]) => l <= hi)[1], lv = l => l >= 100 ? '100+' : l;
   let oldSpot = null;
+  const plugLv = sp && sp.level !== null ? (sp.level - PLUG_DB) + (sp.level >= 100 ? '+' : '') : null;   // 100+ is a lower bound
   if (sp && sp.fresh && sp.level !== null) {
-    const now = add('div', 'now ' + band(sp.level));
-    now.append(Object.assign(document.createElement('span'), { textContent: 'Spot check, in the last minute' }));
-    const b = document.createElement('b'); b.textContent = lv(sp.level) + ' ';
-    b.append(Object.assign(document.createElement('small'), { textContent: 'dBA, ' + band(sp.level) }));
-    now.append(b);
-    now.append(Object.assign(document.createElement('span'), { textContent:
-      `Bare ears. With earplugs (${PLUG_DB} dB): ${lv(sp.level - PLUG_DB)} dBA, ${band(sp.level - PLUG_DB)}.` +
-      (sp.level >= 100 ? ' 100+ means 100 dBA or more.' : '') }));
+    const now = document.createElement('div');
+    now.className = 'now ' + band(sp.level);
+    now.setAttribute('role', 'status');
+    const line = (cls, text) => now.append(Object.assign(document.createElement('div'), { className: cls, textContent: text }));
+    line('num', lv(sp.level));
+    const len = String(lv(sp.level)).length;
+    if (len > 2) now.lastChild.style.fontSize = `min(${Math.floor(140 / len)}vw, 46svh)`;   // 100+ fits the width
+    line('unit', 'dBA · ' + band(sp.level).toUpperCase());
+    line('plug', `with earplugs ${plugLv} · ${band(sp.level - PLUG_DB)}`);
+    line('more', 'spot check, under a minute ago' + (run.none ? '' : ' · scroll for the dosimeter'));
+    document.querySelector('main').before(now);
   } else if (sp) {
     const when = sp.at === null ? (run.none ? '' : ' (not during this run)')
       : ` (during the run, at ${hm(sp.at * run.period)})`;
     oldSpot = Object.assign(document.createElement('p'), { className: 'spot', textContent: sp.level === null
       ? `Last spot check${when}: no valid reading.`
       : `Last spot check${when}: ${lv(sp.level)} dBA, ${band(sp.level)} for bare ears; ` +
-        `with earplugs (${PLUG_DB} dB) ${lv(sp.level - PLUG_DB)} dBA, ${band(sp.level - PLUG_DB)}.` +
+        `with earplugs (${PLUG_DB} dB) ${plugLv} dBA, ${band(sp.level - PLUG_DB)}.` +
         (sp.level >= 100 ? ' 100+ means 100 dBA or more.' : '') });
   }
   const done = () => { if (oldSpot) out.append(oldSpot); };
