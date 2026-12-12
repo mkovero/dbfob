@@ -2,15 +2,17 @@
 """Turn a dosimeter log into the address the rev B fob puts in its NFC tag, or back.
 
     python3 tools/tag_url.py dose.bin          # a log in rev A's layout -> the address
-    python3 tools/tag_url.py 'https://...#A..' [--all]   # an address -> the run's summary (and every sample)
+    python3 tools/tag_url.py 'https://...#B..' [--all]   # an address -> the run's summary (and every sample)
 
 The fob prints its tag's address at power-on (`tagurl` line): `make flash PRINTF=debug && make monitor` in b1/.
 Opening the address in a browser draws the same run.
 
 The part after '#' (see docs/index.html, which draws it):
-  A, the period in units of 10 s, how the run ended (A running, B stopped, C auto-off, D low
-  battery), then one base64url digit per sample: 0 invalid, 1..62 = 37 + n dBA, 63 = 100 dBA or
-  more, or overloaded.
+  B, the period in units of 10 s, how the run ended (A running, B stopped, C auto-off, D low
+  battery, E no run yet), the last spot check (its level as a sample, then two digits: how many
+  samples the run had when it was taken, 4095 = not during this run; '...' = none), then one
+  base64url digit per sample: 0 invalid, 1..62 = 37 + n dBA, 63 = 100 dBA or more, or overloaded.
+  Format A, written before 2026-12-12, is the same without the spot check.
 """
 import math, struct, sys
 
@@ -37,7 +39,7 @@ def from_log(data):
         if b == 0xFF: break
         if b in (0xFC, 0xFD, 0xFE): end = {0xFD: 1, 0xFE: 2, 0xFC: 3}[b]; break
         out.append(code(None if b == 0 else b / 2 + 20, ovl)); ovl = False
-    return PAGE + '#A' + ABC[period] + ABC[end] + ''.join(ABC[c] for c in out)
+    return PAGE + '#B' + ABC[period] + ABC[end] + '...' + ''.join(ABC[c] for c in out)
 
 
 def main():
@@ -47,12 +49,20 @@ def main():
     if '#' in a:
         f = a.split('#', 1)[1]
         period = ABC.index(f[1]) * 10
+        head = 6 if f[0] == 'B' else 3
+        if f[0] == 'B' and all(c in ABC for c in f[3:6]):
+            v, at = ABC.index(f[3]), ABC.index(f[4]) * 64 + ABC.index(f[5])
+            lv = 'invalid' if v == 0 else f'{37 + v}{"+" if v == 63 else ""} dBA'
+            when = 'not during this run' if at == 4095 else f'during the run, after {at} samples ({at * period / 3600:.2f} h)'
+            print(f'last spot check: {lv}, {when}')
+        elif f[0] == 'B':
+            print('no spot check yet')
         levels = []
-        for c in f[3:]:
+        for c in f[head:]:
             if c not in ABC: break                         # '.' = not written
             v = ABC.index(c)
             levels.append(None if v == 0 else 37 + v)
-        ends = ('running when read', 'stopped by long press', 'auto-off at 12 h', 'low battery')
+        ends = ('running when read', 'stopped by long press', 'auto-off at 12 h', 'low battery', 'no run yet')
         print(f'a sample every {period} s, {len(levels)} samples, {len(levels) * period / 3600:.2f} h, '
               f'{ends[ABC.index(f[2])]}')
         valid = [l for l in levels if l is not None]

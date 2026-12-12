@@ -446,24 +446,31 @@ static void show_two(int bare, int plugs, uint32_t duty)
 	led_set(LED_NONE, 0);
 }
 
+static void spot_log(const reading_t *r);
+
 static void spot_check(void)
 {
 	uint32_t light = light_mv();
 	uint32_t duty = duty_for_light(light);
 	reading_t r = measure("dbfob", MEASURE_MS, duty, light);
 	Delay_Ms(BAR_GAP_MS);                                     // dark gap: the verdict reads as separate
-	if (r.invalid) { show_invalid(duty); return; }
-	show_two(r.overload ? LED_R : band(r.dba), r.overload ? LED_R : band(r.dba - PLUG_DB * 256), duty);
+	if (r.invalid) show_invalid(duty);
+	else show_two(r.overload ? LED_R : band(r.dba), r.overload ? LED_R : band(r.dba - PLUG_DB * 256), duty);
+	spot_log(&r);
 }
 
 // ---- dose log in the tag ---------------------------------------------------------------------
 // The run is kept in the NFC tag as the address the tag hands to a phone:
-//   https://fob.mui.fi/#A<period><end><one character per sample>
+//   https://fob.mui.fi/#B<period><end><spot: level, two digits of when><one character per sample>
 // so a tap opens a page that draws the night (docs/index.html), with no app, and with the cell
 // dead. What follows the '#' never leaves the phone. The characters are base64url digits:
-//   A         format
+//   B         format (A: the same without the spot, written before 2026-12-12)
 //   period    in units of 10 s
-//   end       A running, B stopped, C auto-off, D low battery (not written yet on B1)
+//   end       A running, B stopped, C auto-off, D low battery (not written yet on B1), E no run:
+//             the tag holds only a spot check
+//   spot      the last spot check: its level coded as a sample, then the number of samples the
+//             run had when it was taken (0..4094), or 4095 if it was not taken during this run.
+//             '...' = none yet
 //   samples   0 = invalid, 1..62 = 37 + n dBA (1 = 38 or less), 63 = 100 dBA or more, or overload
 // The message is one NDEF URI record in long form, so its two length fields sit at fixed places
 // in block 1. A sample rewrites one 16-byte block (4.5 ms in the EEPROM). The lengths are brought
@@ -475,21 +482,25 @@ static void spot_check(void)
 #define TAG_END_BLOCK     0x38           // first block past the user memory used (0x38 holds the dynamic lock bytes)
 #define TAG_URL           "fob.mui.fi/#"                  // after "https://"
 #define TAG_HDR           (12 + sizeof TAG_URL - 1)        // message bytes before the 'A'
-#define TAG_FIRST         (TAG_HDR + 3)                     // message offset of the first sample
-// The capability container declares 872 bytes: the message, with its 16 fixed bytes and its
+#define TAG_SPOT          (TAG_HDR + 3)                     // message offset of the spot check
+#define TAG_FIRST         (TAG_HDR + 6)                     // message offset of the first sample
+// The capability container declares 872 bytes: the message, with its 19 fixed bytes and its
 // terminator, has to fit.
-#define TAG_MAX_SAMPLES   (872 - 16 - (sizeof TAG_URL - 1))
+#define TAG_MAX_SAMPLES   (872 - 19 - (sizeof TAG_URL - 1))
 #define TAG_LEN_EVERY     10
 // The three-byte length form is only valid from 255 up, so a shorter run is padded to this many
 // samples with '.', which the page takes as "not written".
-#define TAG_MIN_SAMPLES   (255 - 11 - (sizeof TAG_URL - 1))
+#define TAG_MIN_SAMPLES   (255 - 14 - (sizeof TAG_URL - 1))
 #define END_RUNNING       0
 #define END_STOPPED       1
 #define END_AUTO_OFF      2
+#define END_NONE          4
+#define SPOT_NOT_IN_RUN   4095
 #if DOSE_PERIOD_S % 10 || DOSE_PERIOD_S < 10 || DOSE_PERIOD_S > 630
 #error "the tag's address gives the period in units of 10 s, in one digit"
 #endif
 static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+static uint8_t tag_spot[3] = { '.', '.', '.' };           // what tag_head writes as the spot check
 
 // I2C by hand on PB10 (SCL) / PB11 (SDA), open drain; the board's pull-ups go to the tag's supply.
 // As in firmware/b1-test, which formatted the tag.
@@ -584,11 +595,11 @@ static int tag_format(void)
 
 // Byte `at` of the message's fixed start, for a run of `samples`: the NDEF TLV with a three-byte
 // length, one URI record in long form (C1, type length 1, four-byte payload length, 'U'),
-// prefix 04 = "https://", the page's address, then format, period and how the run ended.
+// prefix 04 = "https://", the page's address, then format, period, how the run ended and the spot.
 static uint8_t tag_head(uint32_t at, uint32_t samples, int end)
 {
 	if (samples < TAG_MIN_SAMPLES) samples = TAG_MIN_SAMPLES;
-	uint32_t payload = 1 + sizeof TAG_URL - 1 + 3 + samples, rec = 7 + payload;
+	uint32_t payload = 1 + sizeof TAG_URL - 1 + 6 + samples, rec = 7 + payload;
 	switch (at) {
 	case 0: return 0x03;
 	case 1: return 0xFF;
@@ -603,9 +614,10 @@ static uint8_t tag_head(uint32_t at, uint32_t samples, int end)
 	case 11: return 0x04;
 	}
 	if (at < TAG_HDR) return TAG_URL[at - 12];
-	if (at == TAG_HDR) return 'A';
+	if (at == TAG_HDR) return 'B';
 	if (at == TAG_HDR + 1) return b64[DOSE_PERIOD_S / 10];
-	return b64[end];
+	if (at == TAG_HDR + 2) return b64[end];
+	return tag_spot[at - TAG_SPOT];
 }
 
 // Tag powered: change message bytes [at, at + n) to b, block by block. Each block is read back
@@ -635,16 +647,38 @@ static int tag_close(uint32_t samples, int end)
 	       tag_put(2, b, 2);                                  // the outer length last: the message is whole by then
 }
 
-static int dose_log_start(void)                           // an empty run in the tag; the rest zeroed
+// Tag powered: 'B' if it holds a message in this format, 'A' in the one before the spot check,
+// 0 if neither. Its spot goes into tag_spot.
+static int tag_holds(void)
+{
+	uint8_t b1[16], b2[16];
+	if (!tag_read(1, b1) || !tag_read(2, b2)) return 0;
+	if (b1[0] != 0x03 || b1[1] != 0xFF || b1[4] != 0xC1) return 0;
+	uint8_t f = b2[TAG_HDR - 16];
+	if (f == 'B') for (int i = 0; i < 3; i++) tag_spot[i] = b2[TAG_SPOT - 16 + i];
+	return f == 'A' || f == 'B' ? f : 0;
+}
+_Static_assert(TAG_HDR >= 16 && TAG_SPOT + 2 < 32, "the format and the spot are in block 2");
+
+// Tag powered: an empty message with `end` and tag_spot; the rest zeroed
+static int tag_empty(int end)
 {
 	uint8_t blk[16];
-	tag_power(1);
 	int ok = tag_format();
 	for (uint32_t at = 0; at < (TAG_END_BLOCK - 1) * 16 && ok; at++) {
-		blk[at % 16] = at < TAG_FIRST ? tag_head(at, 0, END_RUNNING) : at < TAG_FIRST + TAG_MIN_SAMPLES ? '.' :
+		blk[at % 16] = at < TAG_FIRST ? tag_head(at, 0, end) : at < TAG_FIRST + TAG_MIN_SAMPLES ? '.' :
 		               at == TAG_FIRST + TAG_MIN_SAMPLES ? 0xFE : 0;
 		if (at % 16 == 15) ok &= tag_write(1 + at / 16, blk);
 	}
+	return ok;
+}
+
+static int dose_log_start(void)                           // an empty run in the tag, the last spot check kept
+{
+	tag_power(1);
+	if (tag_holds() != 'B') tag_spot[0] = tag_spot[1] = tag_spot[2] = '.';
+	else if (tag_spot[0] != '.') tag_spot[1] = tag_spot[2] = b64[63];     // taken before this run
+	int ok = tag_empty(END_RUNNING);
 	tag_power(0);
 	return ok;
 }
@@ -945,17 +979,22 @@ static void dose_stop(int state)
 	rtc_stop();
 }
 
-// One sample into the tag. The lengths follow every TAG_LEN_EVERY samples.
-static void dose_log_sample(const reading_t *r)
+static uint8_t tag_level(const reading_t *r)              // a reading as one character of the address
 {
-	if (!dose.logged || dose.logged > TAG_MAX_SAMPLES) return;   // no log, or full (14 h at one a minute)
-	uint32_t n = dose.logged - 1;
 	int32_t v = 0;                                            // invalid
 	if (!r->invalid && r->dba != INT32_MIN) {
 		v = ((r->dba + 128) >> 8) - 37;                          // whole dBA, rounded
 		v = r->overload || v > 63 ? 63 : v < 1 ? 1 : v;
 	}
-	uint8_t c = b64[v];
+	return b64[v];
+}
+
+// One sample into the tag. The lengths follow every TAG_LEN_EVERY samples.
+static void dose_log_sample(const reading_t *r)
+{
+	if (!dose.logged || dose.logged > TAG_MAX_SAMPLES) return;   // no log, or full (14 h at one a minute)
+	uint32_t n = dose.logged - 1;
+	uint8_t c = tag_level(r);
 	tag_power(1);
 	int ok = tag_put(TAG_FIRST + n, &c, 1);
 	if (ok && (n + 1) % TAG_LEN_EVERY == 0) ok &= tag_close(n + 1, END_RUNNING);
@@ -970,6 +1009,21 @@ static void dose_log_end(int end)
 	tag_power(1);
 	if (!tag_close(dose.logged - 1, end)) printf("tag: closing the log failed\n");
 	tag_power(0);
+}
+
+// The spot check into the tag, next to the run. A tag that holds no message gets one with no
+// run; a run in the old format is left alone (its log matters more), until the next run.
+static void spot_log(const reading_t *r)
+{
+	uint32_t when = dose.state == DOSE_ON && dose.logged ? dose.logged - 1 : SPOT_NOT_IN_RUN;
+	uint8_t spot[3] = { tag_level(r), b64[when >> 6 & 63], b64[when & 63] };
+	tag_power(1);
+	int held = tag_holds(), ok = 1;
+	for (int i = 0; i < 3; i++) tag_spot[i] = spot[i];
+	if (held == 'B') ok = tag_put(TAG_SPOT, spot, 3);
+	else if (!held) ok = tag_empty(END_NONE);
+	tag_power(0);
+	printf("tag: spot %c%c%c %s\n", spot[0], spot[1], spot[2], held == 'A' ? "not written (an old run is in the tag)" : ok ? "written" : "write failed");
 }
 
 static void dose_sample(void)
