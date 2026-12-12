@@ -46,9 +46,7 @@
   /* black screen, the level in its band's colour: no glare in a dark room */
   .now .green { color: #2fbf45; } .now .yellow { color: #f2cc00; } .now .orange { color: #ff8a1a; } .now .red { color: #ff3b2f; }
   .now .num { font-size: min(64vw, 46svh); letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
-  .now .unit { font-size: min(11vw, 8svh); margin-top: 1svh; }
-  .now .plug { font-size: min(7.5vw, 5svh); margin-top: 5svh; font-weight: 650; }
-  .now .more { font-size: min(4.5vw, 3svh); margin-top: 5svh; font-weight: 500; opacity: .75; }
+  .now .unit { font-size: min(14vw, 10svh); margin-top: 2svh; }
   .running { font-weight: 650; margin: 0 0 6px; }
   .running::before { content: ""; display: inline-block; width: .6em; height: .6em; border-radius: 50%;
                      background: var(--ok); margin-right: .45em; vertical-align: .05em; }
@@ -202,9 +200,7 @@ function show() {
     line('num ' + band(sp.level), lv(sp.level));
     const len = String(lv(sp.level)).length;
     if (len > 2) now.lastChild.style.fontSize = `min(${Math.floor(140 / len)}vw, 46svh)`;   // 100+ fits the width
-    line('unit ' + band(sp.level), 'dBA · ' + band(sp.level).toUpperCase());
-    line('plug ' + band(sp.level - PLUG_DB), `with earplugs ${plugLv} · ${band(sp.level - PLUG_DB)}`);
-    line('more', 'spot check, under a minute ago' + (run.none ? '' : ' · scroll for the dosimeter'));
+    line('unit ' + band(sp.level), 'dB(A)');
     document.querySelector('main').before(now);
   } else if (sp) {
     const when = sp.at === null ? (run.none ? '' : ' (not during this run)')
