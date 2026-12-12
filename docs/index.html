@@ -39,7 +39,16 @@
   .key i { display: inline-block; width: 18px; height: 0; vertical-align: middle; margin: 0 4px 0 10px; border-top: 2px solid; }
   .key i:first-child { margin-left: 0; }
   p.note { color: var(--dim); font-size: .85rem; margin: 16px 0 0; }
-  p.spot { margin: 0 0 16px; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  .now { border-radius: 10px; padding: 12px 14px 14px; margin: 0 0 22px; border: 1px solid var(--line); }
+  .now span { color: var(--dim); font-size: .85rem; }
+  .now b { display: block; font-size: 3.6rem; line-height: 1.05; font-weight: 700; font-variant-numeric: tabular-nums; margin: 2px 0 4px; }
+  .now b small { font-size: 1.4rem; font-weight: 600; }
+  .now.green { background: var(--green); } .now.yellow { background: var(--yellow); }
+  .now.orange { background: var(--orange); } .now.red { background: var(--red); }
+  .running { font-weight: 650; margin: 0 0 6px; }
+  .running::before { content: ""; display: inline-block; width: .6em; height: .6em; border-radius: 50%;
+                     background: var(--ok); margin-right: .45em; vertical-align: .05em; }
+  p.spot { margin: 16px 0; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
   a { color: inherit; }
   code { font-size: .85em; }
 </style>
@@ -59,10 +68,11 @@
 // The fragment, written by the fob into its NFC tag (firmware/b1/dbfob_b1.c):
 //   A   format
 //   p   sample period in units of 10 s (base64url digit, 1..63)
-// (format B; format A is the same without the spot)
+// (format C; B is the same with its spot always old, A is without the spot)
 //   e   how the run ended: A running, B stopped, C auto-off at 12 h, D low battery, E no run yet
-//   s   the last spot check, three digits: its level coded as a sample, then how many samples the
-//       run had when it was taken (4095: not during this run). '...' = none
+//   s   the last spot check, three digits: its level coded as a sample, then 12 bits: how many
+//       samples the run had when it was taken (2047: not during this run), plus 2048 once it is a
+//       minute old (the fob marks it). '...' = none
 //   ... one base64url digit per sample: 0 = invalid, 1..62 = 37 + n dBA (1 = 38 or less),
 //       63 = 100 dBA or more, or the mic overloaded. Anything else ('.') = not written yet:
 //       the fob pads a short run with '.' (the tag's length field needs at least 255 bytes).
@@ -72,16 +82,16 @@ const ENDS = ['still running when read', 'stopped by hand', 'stopped by itself a
 const BANDS = [[83, 'green'], [90, 'yellow'], [96, 'orange'], [Infinity, 'red']];
 
 function decode(frag) {
-  const f = frag[0], head = f === 'B' ? 6 : 3;
-  if (frag.length < head || (f !== 'A' && f !== 'B')) return null;
+  const f = frag[0], head = f === 'A' ? 3 : 6;
+  if (frag.length < head || !'ABC'.includes(f)) return null;
   const p = ABC.indexOf(frag[1]), e = ABC.indexOf(frag[2]);
   if (p < 1 || e < 0) return null;
   let spot = null;
-  if (f === 'B') {
+  if (f !== 'A') {
     const [v, hi, lo] = [...frag.slice(3, 6)].map(c => ABC.indexOf(c));
     if (v >= 0 && hi >= 0 && lo >= 0) {
-      const at = hi * 64 + lo;
-      spot = { level: v === 0 ? null : 37 + v, at: at === 4095 ? null : at };
+      const at = (hi * 64 + lo) & 2047;
+      spot = { level: v === 0 ? null : 37 + v, at: at === 2047 ? null : at, fresh: f === 'C' && hi < 32 };
     }
   }
   const levels = [];
@@ -90,7 +100,7 @@ function decode(frag) {
     if (v < 0) break;
     levels.push(v === 0 ? null : 37 + v);
   }
-  return { period: p * 10, end: ENDS[e] || 'ended', none: e === 4, spot, levels };
+  return { period: p * 10, end: ENDS[e] || 'ended', running: e === 0, none: e === 4, spot, levels };
 }
 
 function stats(run) {
@@ -175,21 +185,35 @@ function show() {
   if (!frag) { add('p', '', 'Tap the fob with a phone after a dosimeter run to see the night here.'); return; }
   const run = decode(frag);
   if (!run) { add('p', '', 'This address does not hold a run this page can read. The fob may be newer than the page.'); return; }
-  if (run.spot) {
-    const sp = run.spot, band = l => BANDS.find(([hi]) => l <= hi)[1], lv = l => l >= 100 ? '100+' : l;
+  // the spot check: first and large while it is fresh (under a minute old), else a line after the run
+  const sp = run.spot, band = l => BANDS.find(([hi]) => l <= hi)[1], lv = l => l >= 100 ? '100+' : l;
+  let oldSpot = null;
+  if (sp && sp.fresh && sp.level !== null) {
+    const now = add('div', 'now ' + band(sp.level));
+    now.append(Object.assign(document.createElement('span'), { textContent: 'Spot check, in the last minute' }));
+    const b = document.createElement('b'); b.textContent = lv(sp.level) + ' ';
+    b.append(Object.assign(document.createElement('small'), { textContent: 'dBA, ' + band(sp.level) }));
+    now.append(b);
+    now.append(Object.assign(document.createElement('span'), { textContent:
+      `Bare ears. With earplugs (${PLUG_DB} dB): ${lv(sp.level - PLUG_DB)} dBA, ${band(sp.level - PLUG_DB)}.` +
+      (sp.level >= 100 ? ' 100+ means 100 dBA or more.' : '') }));
+  } else if (sp) {
     const when = sp.at === null ? (run.none ? '' : ' (not during this run)')
       : ` (during the run, at ${hm(sp.at * run.period)})`;
-    add('p', 'spot', sp.level === null ? `Last spot check${when}: no valid reading.`
+    oldSpot = Object.assign(document.createElement('p'), { className: 'spot', textContent: sp.level === null
+      ? `Last spot check${when}: no valid reading.`
       : `Last spot check${when}: ${lv(sp.level)} dBA, ${band(sp.level)} for bare ears; ` +
         `with earplugs (${PLUG_DB} dB) ${lv(sp.level - PLUG_DB)} dBA, ${band(sp.level - PLUG_DB)}.` +
-        (sp.level >= 100 ? ' 100+ means 100 dBA or more.' : ''));
+        (sp.level >= 100 ? ' 100+ means 100 dBA or more.' : '') });
   }
-  if (run.none) { document.getElementById('sub').textContent = 'No dosimeter run yet: a long press starts one.'; return; }
+  const done = () => { if (oldSpot) out.append(oldSpot); };
+  if (run.none) { document.getElementById('sub').textContent = 'No dosimeter run yet: a long press starts one.'; done(); return; }
   const st = stats(run);
-  if (!st.valid) { add('p', '', st.n ? 'The run holds no valid readings.' : 'The run has no samples yet. Tap again in a few minutes.'); return; }
+  if (run.running) add('p', 'running', `Dosimeter running, ${hm(st.seconds)} so far`);
+  if (!st.valid) { add('p', '', st.n ? 'The run holds no valid readings.' : 'The run has no samples yet. Tap again in a few minutes.'); done(); return; }
   document.getElementById('sub').textContent = `A run of ${hm(st.seconds)}, ${run.end}.`;
   const cls = st.dose >= 100 ? 'bad' : st.dose >= 50 ? 'warn' : 'ok';
-  add('p', 'verdict ' + cls, `${pct(st.dose)} % of a day's noise allowance`);
+  add('p', 'verdict ' + cls, `${pct(st.dose)} % of a day's noise allowance${run.running ? ' so far' : ''}`);
   add('p', 'sub', st.dose >= 100
     ? `Over the limit for bare ears. With earplugs (${PLUG_DB} dB) it would have been ${pct(st.plug)} %.`
     : `Bare ears. With earplugs (${PLUG_DB} dB): ${pct(st.plug)} %.`);
@@ -209,6 +233,7 @@ function show() {
     '<i style="border-color:var(--dose);border-top-style:dashed"></i>with earplugs' +
     (run.spot && run.spot.at !== null && run.spot.level !== null ? ' ◆ last spot check' : '');
   fig.append(cap);
+  done();
   add('p', 'note', `One ${run.period >= 60 ? 'second' : 'short sample'} is measured every ${run.period} s and stands for the whole interval. ` +
     `The allowance is the NIOSH one: 85 dBA for 8 hours is 100 %, and every 3 dB more halves the time.` +
     (st.top ? ` ${st.top} sample${st.top > 1 ? 's' : ''} read 100 dBA or more (red dots): those are lower bounds, so the true dose is higher.` : ''));

@@ -461,16 +461,18 @@ static void spot_check(void)
 
 // ---- dose log in the tag ---------------------------------------------------------------------
 // The run is kept in the NFC tag as the address the tag hands to a phone:
-//   https://fob.mui.fi/#B<period><end><spot: level, two digits of when><one character per sample>
+//   https://fob.mui.fi/#C<period><end><spot: level, two digits of when><one character per sample>
 // so a tap opens a page that draws the night (docs/index.html), with no app, and with the cell
 // dead. What follows the '#' never leaves the phone. The characters are base64url digits:
-//   B         format (A: the same without the spot, written before 2026-12-12)
+//   C         format (B: the same, its spot always taken as old; A: without the spot, written
+//             before 2026-12-12)
 //   period    in units of 10 s
 //   end       A running, B stopped, C auto-off, D low battery (not written yet on B1), E no run:
 //             the tag holds only a spot check
-//   spot      the last spot check: its level coded as a sample, then the number of samples the
-//             run had when it was taken (0..4094), or 4095 if it was not taken during this run.
-//             '...' = none yet
+//   spot      the last spot check: its level coded as a sample, then 12 bits in two digits: the
+//             number of samples the run had when it was taken (0..2046, 2047 = not during this
+//             run), plus 2048 once it is SPOT_FRESH_MS old. '...' = none yet. The page shows a
+//             fresh one first, large. The fob stays awake that long after a spot check to mark it.
 //   samples   0 = invalid, 1..62 = 37 + n dBA (1 = 38 or less), 63 = 100 dBA or more, or overload
 // The message is one NDEF URI record in long form, so its two length fields sit at fixed places
 // in block 1. A sample rewrites one 16-byte block (4.5 ms in the EEPROM). The lengths are brought
@@ -495,12 +497,16 @@ static void spot_check(void)
 #define END_STOPPED       1
 #define END_AUTO_OFF      2
 #define END_NONE          4
-#define SPOT_NOT_IN_RUN   4095
+#define SPOT_NOT_IN_RUN   2047
+#define SPOT_OLD          2048
+#define SPOT_FRESH_MS     60000
 #if DOSE_PERIOD_S % 10 || DOSE_PERIOD_S < 10 || DOSE_PERIOD_S > 630
 #error "the tag's address gives the period in units of 10 s, in one digit"
 #endif
 static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 static uint8_t tag_spot[3] = { '.', '.', '.' };           // what tag_head writes as the spot check
+// a base64url digit's value (the fob only writes valid ones)
+#define ABC_VAL(c) ((c) >= 'a' ? (c) - 'a' + 26 : (c) >= 'A' ? (c) - 'A' : (c) >= '0' ? (c) - '0' + 52 : (c) == '-' ? 62 : 63)
 
 // I2C by hand on PB10 (SCL) / PB11 (SDA), open drain; the board's pull-ups go to the tag's supply.
 // As in firmware/b1-test, which formatted the tag.
@@ -614,7 +620,7 @@ static uint8_t tag_head(uint32_t at, uint32_t samples, int end)
 	case 11: return 0x04;
 	}
 	if (at < TAG_HDR) return TAG_URL[at - 12];
-	if (at == TAG_HDR) return 'B';
+	if (at == TAG_HDR) return 'C';
 	if (at == TAG_HDR + 1) return b64[DOSE_PERIOD_S / 10];
 	if (at == TAG_HDR + 2) return b64[end];
 	return tag_spot[at - TAG_SPOT];
@@ -647,16 +653,16 @@ static int tag_close(uint32_t samples, int end)
 	       tag_put(2, b, 2);                                  // the outer length last: the message is whole by then
 }
 
-// Tag powered: 'B' if it holds a message in this format, 'A' in the one before the spot check,
-// 0 if neither. Its spot goes into tag_spot.
+// Tag powered: the format letter of the run it holds ('C' this one, 'B' the same with no fresh
+// spot, 'A' without the spot), 0 if none. Its spot goes into tag_spot.
 static int tag_holds(void)
 {
 	uint8_t b1[16], b2[16];
 	if (!tag_read(1, b1) || !tag_read(2, b2)) return 0;
 	if (b1[0] != 0x03 || b1[1] != 0xFF || b1[4] != 0xC1) return 0;
 	uint8_t f = b2[TAG_HDR - 16];
-	if (f == 'B') for (int i = 0; i < 3; i++) tag_spot[i] = b2[TAG_SPOT - 16 + i];
-	return f == 'A' || f == 'B' ? f : 0;
+	if (f == 'B' || f == 'C') for (int i = 0; i < 3; i++) tag_spot[i] = b2[TAG_SPOT - 16 + i];
+	return f == 'A' || f == 'B' || f == 'C' ? f : 0;
 }
 _Static_assert(TAG_HDR >= 16 && TAG_SPOT + 2 < 32, "the format and the spot are in block 2");
 
@@ -676,8 +682,9 @@ static int tag_empty(int end)
 static int dose_log_start(void)                           // an empty run in the tag, the last spot check kept
 {
 	tag_power(1);
-	if (tag_holds() != 'B') tag_spot[0] = tag_spot[1] = tag_spot[2] = '.';
-	else if (tag_spot[0] != '.') tag_spot[1] = tag_spot[2] = b64[63];     // taken before this run
+	int held = tag_holds();
+	if (held != 'B' && held != 'C') tag_spot[0] = tag_spot[1] = tag_spot[2] = '.';
+	else if (tag_spot[0] != '.') tag_spot[1] = tag_spot[2] = b64[63];     // taken before this run, old
 	int ok = tag_empty(END_RUNNING);
 	tag_power(0);
 	return ok;
@@ -1011,19 +1018,36 @@ static void dose_log_end(int end)
 	tag_power(0);
 }
 
-// The spot check into the tag, next to the run. A tag that holds no message gets one with no
-// run; a run in the old format is left alone (its log matters more), until the next run.
+// The spot check into the tag, next to the run, marked fresh; nap() marks it old SPOT_FRESH_MS
+// later. A tag that holds no message gets one with no run; a run in format A is left alone (its
+// log matters more) until the next run. B is the same layout as C: it becomes C.
+static uint32_t spot_fresh_ms;                            // counting down while the spot is fresh
 static void spot_log(const reading_t *r)
 {
 	uint32_t when = dose.state == DOSE_ON && dose.logged ? dose.logged - 1 : SPOT_NOT_IN_RUN;
-	uint8_t spot[3] = { tag_level(r), b64[when >> 6 & 63], b64[when & 63] };
+	uint8_t spot[3] = { tag_level(r), b64[when >> 6 & 63], b64[when & 63] }, c = 'C';
 	tag_power(1);
 	int held = tag_holds(), ok = 1;
 	for (int i = 0; i < 3; i++) tag_spot[i] = spot[i];
-	if (held == 'B') ok = tag_put(TAG_SPOT, spot, 3);
+	if (held == 'B' || held == 'C') ok = tag_put(TAG_HDR, &c, 1) & tag_put(TAG_SPOT, spot, 3);
 	else if (!held) ok = tag_empty(END_NONE);
 	tag_power(0);
+	spot_fresh_ms = held != 'A' && ok ? SPOT_FRESH_MS : 0;
 	printf("tag: spot %c%c%c %s\n", spot[0], spot[1], spot[2], held == 'A' ? "not written (an old run is in the tag)" : ok ? "written" : "write failed");
+}
+
+// The spot in the tag is no longer fresh: set its SPOT_OLD bit. Also at power-on, in case a
+// reset cut the wait short.
+static void spot_age(void)
+{
+	spot_fresh_ms = 0;
+	tag_power(1);
+	int held = tag_holds();
+	if (held == 'C' && tag_spot[0] != '.' && !(ABC_VAL(tag_spot[1]) & SPOT_OLD >> 6)) {
+		uint8_t hi = b64[ABC_VAL(tag_spot[1]) | SPOT_OLD >> 6];
+		if (!tag_put(TAG_SPOT + 1, &hi, 1)) printf("tag: marking the spot old failed\n");
+	}
+	tag_power(0);
 }
 
 static void dose_sample(void)
@@ -1266,13 +1290,18 @@ static void standby(void)
 // Between events. Normally Standby. The debug-printf build (make PRINTF=debug) stays awake and
 // polls the button instead: Standby switches the debug module off, and the monitor with it. That
 // build draws milliamps all the time, so it is for the bench only and says nothing about current.
+// After a spot check it stays awake as well, polling, until the spot in the tag is marked old
+// (SPOT_FRESH_MS): Standby would lose the count, and the RTC only runs during a dosimeter run.
+// The time spent on events in between is not counted, so it can be a few seconds more.
 static void nap(void)
 {
 	if (dose.state == DOSE_ON) dose_arm();
+	while (pressed() && !dose_due()) { Delay_Ms(1); if (spot_fresh_ms && !--spot_fresh_ms) spot_age(); }
 #ifdef DBFOB_DEBUG_PRINTF
-	while (pressed() && !dose_due()) Delay_Ms(5);
-	while (!pressed() && !dose_due()) Delay_Ms(1);
+	while (!pressed() && !dose_due()) { Delay_Ms(1); if (spot_fresh_ms && !--spot_fresh_ms) spot_age(); }
 #else
+	while (spot_fresh_ms && !pressed() && !dose_due()) if (!--spot_fresh_ms) spot_age(); else Delay_Ms(1);
+	if (pressed() || dose_due()) return;
 	standby();
 #endif
 }
@@ -1321,6 +1350,7 @@ int main(void)
 #ifdef DEMO_SHORT
 		tag_demo_short();
 #endif
+		spot_age();
 		tag_url_dump();
 #ifdef ULTRA_RAW
 		ultra_set();
@@ -1348,7 +1378,7 @@ int main(void)
 		case EV_DOUBLE: spot_check(); break;
 #endif
 		case EV_TRIPLE: if (dose.state != DOSE_OFF) dose_show(); break;
-		case EV_HUNT: hunter(); break;
+		case EV_HUNT: if (spot_fresh_ms) spot_age(); hunter(); break;
 		case EV_LONG:
 			if (dose.state == DOSE_ON) {
 				// stop: the bar empties R -> G
