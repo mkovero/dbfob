@@ -97,6 +97,7 @@ SLA = PROCESS == 'sla'
 if SLA:
     CL = 0.15
     LIP_CL, SNAP_R = 0.1, 0.25
+    LIP_W = 1.0             # the FDM print's 0.8 mm lips broke off at once (2026-12-11); 0.65 mm of skin outside the groove
     SKIRT_CL, DOOR_END_CL, TOE_CL = 0.08, 0.1, 0.1
     SCREW_CLEAR, SCREW_PILOT = 2.3, 1.7
     SLOT, NUB_GAP = 0.6, 0.1

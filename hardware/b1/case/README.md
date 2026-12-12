@@ -5,7 +5,7 @@ A case for the [B1 stick](../README.md) in three printed parts: a **front shell*
 ![front](preview-front.png)
 ![back](preview-back.png)
 
-**Status: drawn 2026-12-01, not printed yet.** The fit is checked against the board model only; the cell contacts (MY-AAA-07) are modelled from the datasheet drawing. See [Open until the first print](#open-until-the-first-print). (Other drawings are in git: a thin tip blade with the port on the back and a step up to the cell, `dc8ba71`; a flat tongue with a dish for the port and a slope up to the cell, `7085b69`. The dish was dropped: in a pocket it is a scoop for lint, with the mic at its bottom, and its response is no better.)
+**Status: drawn 2026-12-01; first printed 2026-12-11 (FDM, PETG, on a library's printer).** The board goes in, the LEDs show through their windows, the button works and both screws hold; the fob works in it, the ultrasound hunter included. The print itself was rough: the front shell's lips broke off at the first fitting, and the door's lap over the rails barely came out, so the case was taped shut at the tip and the tail. Next print: the SLA build, with 1.0 mm lips. The fit is checked against the board model only; the cell contacts (MY-AAA-07) are modelled from the datasheet drawing. See [Open until the first print](#open-until-the-first-print). (Other drawings are in git: a thin tip blade with the port on the back and a step up to the cell, `dc8ba71`; a flat tongue with a dish for the port and a slope up to the cell, `7085b69`. The dish was dropped: in a pocket it is a scoop for lint, with the mic at its bottom, and its response is no better.)
 
 Made for FDM on a Prusa MK2.5S (0.4 mm nozzle): **every part prints without supports**, and the faces that matter lie on the bed or face up. An **SLA build** (`*-sla.stl`) has the same shapes with tighter clearances, for a resin printer: [SLA](#sla).
 
@@ -92,6 +92,7 @@ The first FDM print (PETG, a library's printer, 2026-12-11) came out rough. The 
 |---|---|---|
 | Board to pocket wall (`CL`) | 0.3 | 0.15 |
 | Lip groove clearance (`LIP_CL`), snap bead (`SNAP_R`) | 0.15, 0.3 | 0.1, 0.25 (still 0.15 mm in) |
+| Lip thickness (`LIP_W`) | 0.8 | 1.0 (the FDM ones broke off) |
 | Door: skirt / ends / toe | 0.1 / 0.15 / 0.15 | 0.08 / 0.1 / 0.1 |
 | Screw clearance / pilot | Ø2.4 / Ø1.8 | Ø2.3 / Ø1.7 |
 | Button slot / nub above SW1 | 0.8 / 0.2 | 0.6 / 0.1 |
@@ -116,7 +117,7 @@ The first FDM print (PETG, a library's printer, 2026-12-11) came out rough. The 
 - **The door:** whether the toe goes in at an angle (`TOE_R0`, `TOE_CL`), and how hard the beads snap (`BEAD_R`, `RAIL_HW`; they can go).
 - **The Tag-Connect plug** through the 8.9 mm bay opening, and its legs under the front shell (2.3 mm of room over the board there).
 - **Board thickness.** The pocket is 1.6 mm deep. A thicker board leaves a gap at the seam, a thinner one sits loose and the port's seal is lost: measure the boards and set `t` in `board_geometry.json`.
-- **The snap lips** (0.15 mm): whether they hold the tip closed, and whether they survive opening a few times. One number each: `SNAP_R`, `SNAP_H`.
+- **The snap lips** (0.15 mm): whether they hold the tip closed, and whether they survive opening a few times. One number each: `SNAP_R`, `SNAP_H`. On the FDM print they broke off at once: 2 lines thick, bent across their layers. SLA gets 1.0 mm.
 - **The port and its felt:** everything in [acoustics/](acoustics/README.md#to-measure-on-the-first-print). Also the level with the mouth open and taped, as on rev A: it tells whether the seal on the board holds.
 - The button's feel, the LED windows' brightness and bleed.
 - NFC trim: the case doesn't change the coil much, but the trim capacitor is chosen with cell and case in place.
