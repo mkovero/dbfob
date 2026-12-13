@@ -785,55 +785,73 @@ static void cont_test(void)
 // What the floor of continuous measuring is made of. Runs by itself at power-on (after flashing),
 // so the programmer can drive it: phases of 8 s with 1.5 s of plain idle between, LEDs off.
 // Afterwards it stays awake and idle (no Standby), so the next flash needs no button press.
-// Round 2, splitting the ADC and the capture. All asleep (WFI) without the processing, LED timers
-// and unused clocks off, except where noted:
-//   0 ADC on with TSVREFE, read every 50 ms (as phase 2 of round 1)
-//   1 ADC on with TSVREFE, not read      2 ADC on without TSVREFE, not read      3 ADC off
-//   then busy-wait, no WFI, ADC off:  4 no capture   5 SPI and DMA running, mic unpowered
-//   6 mic powered, SPI not running (no clock: the mic's sleep)   7 mic powered and SPI running
-enum { C_WFI = 1, C_ADC = 2, C_TSV = 4, C_READ = 8, C_SPI = 16, C_MIC = 32 };
-static const uint8_t cont_cfg[] = {
-	C_WFI | C_ADC | C_TSV | C_READ | C_SPI | C_MIC, C_WFI | C_ADC | C_TSV | C_SPI | C_MIC,
-	C_WFI | C_ADC | C_SPI | C_MIC, C_WFI | C_SPI | C_MIC,
-	0, C_SPI, C_MIC, C_SPI | C_MIC,
+// Round 3, the clock: all asleep (WFI) with the capture running, ADC, LED timers and unused
+// clocks off. Each prints cpu %, overruns and the level (dBFS) when DSP is on.
+//   0 24 MHz, SPI /16 (1.5 MHz), no DSP    1 the same with DSP
+//   2 HCLK 12 MHz (AHB /2), SPI /8 (1.5 MHz), no DSP    3 the same with DSP
+//   4 8 MHz HSI, PLL off, SPI /4 (2 MHz), no DSP    5 the same, SPI /8 (1 MHz): floors only
+enum { K_24, K_12, K_8 };
+static const struct { uint8_t clk, dsp; uint32_t presc; } cont_cfg[] = {
+	{ K_24, 0, SPI_BaudRatePrescaler_16 }, { K_24, 1, SPI_BaudRatePrescaler_16 },
+	{ K_12, 0, SPI_BaudRatePrescaler_8 }, { K_12, 1, SPI_BaudRatePrescaler_8 },
+	{ K_8, 0, SPI_BaudRatePrescaler_4 }, { K_8, 0, SPI_BaudRatePrescaler_8 },
 };
+
+static void cont_clock(int k)                              // from and back to 24 MHz on the PLL
+{
+	if (k == K_12) RCC->CFGR0 = (RCC->CFGR0 & ~RCC_HPRE) | RCC_HPRE_DIV2;
+	else if (k == K_8) {
+		RCC->CFGR0 = (RCC->CFGR0 & ~RCC_SW) | RCC_SW_HSI;
+		while (RCC->CFGR0 & RCC_SWS);
+		RCC->CTLR &= ~RCC_PLLON;
+	} else {
+		RCC->CFGR0 &= ~RCC_HPRE;
+		if (!(RCC->CTLR & RCC_PLLON)) {
+			RCC->CTLR |= RCC_PLLON;
+			while (!(RCC->CTLR & RCC_PLLRDY));
+			RCC->CFGR0 = (RCC->CFGR0 & ~RCC_SW) | RCC_SW_PLL;
+			while ((RCC->CFGR0 & RCC_SWS) != 0x08);
+		}
+	}
+}
 
 static void cont_phase(int n)
 {
-	int c = cont_cfg[n];
+	int k = cont_cfg[n].clk, proc = cont_cfg[n].dsp;
+	uint32_t hclk = k == K_24 ? 24000 : k == K_12 ? 12000 : 8000;    // ticks per ms
 	uint32_t ahb = RCC->AHBPCENR, apb1 = RCC->APB1PCENR, apb2 = RCC->APB2PCENR;
-	printf("cont phase %d cfg %02x\n", n, c);
 	TIM1->CTLR1 = 0; TIM2->CTLR1 = 0;
+	ADC1->CTLR2 = 0;
 	RCC->AHBPCENR &= RCC_AHBPeriph_DMA1 | RCC_AHBPeriph_SRAM;
 	RCC->APB1PCENR &= RCC_APB1Periph_PWR | RCC_APB1Periph_BKP;
-	RCC->APB2PCENR &= RCC_APB2Periph_GPIOA | RCC_APB2Periph_SPI1 | RCC_APB2Periph_AFIO | RCC_APB2Periph_ADC1;
-	if (c & C_ADC) ADC1->CTLR2 = ADC_ADON | ADC_EXTSEL | ADC_EXTTRIG | ((c & C_TSV) ? ADC_TSVREFE : 0);
-	else { ADC1->CTLR2 = 0; RCC->APB2PCENR &= ~RCC_APB2Periph_ADC1; }
-	if (c & C_SPI) {
-		dsp_reset((dsp_t *)&dsp, 0);
-		dsp_skip = 1;
-		capturing = 1;
-		mic_start();
-		if (!(c & C_WFI)) NVIC_DisableIRQ(DMA1_Channel2_IRQn);
-	}
-	funDigitalWrite(PA4, (c & C_MIC) ? FUN_HIGH : FUN_LOW);  // MIC_PWR, after mic_start set it
-	for (int ms = 0; ms < 8000; ms += 50) {
-		if (c & C_WFI) { uint32_t w0 = ticks(); while (ticks() - w0 < 50 * (FUNCONF_SYSTEM_CORE_CLOCK / 1000)) __WFI(); }
-		else Delay_Ms(50);
-		if (c & C_READ) (void)supply_mv();
-	}
-	printf("cont phase %d loop done\n", n);
-	if (c & C_SPI) mic_stop();
-	funDigitalWrite(PA4, FUN_LOW);
+	RCC->APB2PCENR &= RCC_APB2Periph_GPIOA | RCC_APB2Periph_SPI1 | RCC_APB2Periph_AFIO;
+	cont_clock(k);
+	dsp_reset((dsp_t *)&dsp, proc ? SETTLE_MS * FS_OUT_HZ_X2 / 2000 : 0);
+	dsp_skip = !proc;
+	isr_cycles = 0; overruns = 0;
+	capturing = 1;
+	mic_presc = cont_cfg[n].presc;
+	uint32_t t0 = ticks();
+	mic_start();
+	for (int ms = 0; ms < 8000; ms += 50) { uint32_t w0 = ticks(); while (ticks() - w0 < 50 * hclk) __WFI(); }
+	uint32_t total = ticks() - t0;
+	mic_stop();
+	mic_presc = SPI_BaudRatePrescaler_16;
 	dsp_skip = 0;
+	cont_clock(K_24);
 	RCC->AHBPCENR = ahb; RCC->APB1PCENR = apb1; RCC->APB2PCENR = apb2;
 	adc_init(); leds_init();
+	int32_t dbfs = proc ? dsp_level_dbfs_q8((dsp_t *)&dsp) : 0;
+	printf("cont phase %d clk=%d presc=%lx dsp=%d cpu=%lu%% overruns=%lu", n, (int)hclk / 1000,
+	       (unsigned long)cont_cfg[n].presc, proc, (unsigned long)(total ? (uint64_t)isr_cycles * 100 / total : 0),
+	       (unsigned long)overruns);
+	print_q8(" dBFS", dbfs); printf("\n");
 }
 
 static void cont_floor(void)
 {
 	Delay_Ms(3000);
-	for (int n = 0; n < (int)sizeof cont_cfg; n++) { cont_phase(n); Delay_Ms(1500); }
+	for (int n = 0; n < (int)(sizeof cont_cfg / sizeof cont_cfg[0]); n++) { cont_phase(n); Delay_Ms(1500); }
 	for (;;) Delay_Ms(1000);                                 // no Standby: the programmer can reflash at any time
 }
 #endif
