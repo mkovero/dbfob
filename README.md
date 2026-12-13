@@ -61,7 +61,7 @@ The obvious alternative was a mode switch, but either default misleads someone. 
 - **Double click — spot check.** Measures the current level and shows a colour for a few seconds. This is the mode that is always trustworthy, because you are holding the device out in front of you.
 - **Long press (2 s) — dosimeter.** *Works on the bench. A 9 h run averaged 165 µA at 3.0 V: about 2 mAh per 12 h night, or roughly 80 nights on a CR2032. The first full 12 h runs, ending in auto-off, are in progress.*
   - **Start:** the LEDs light up and flash twice to confirm.
-  - **While running:** the fob wakes about every 30 s and samples for 1 s about once a minute, with the LEDs off.
+  - **While running:** the fob wakes about every 30 s and samples for 1 s about once a minute, with the LEDs off. **Rev B measures continuously instead** (since 2026-12-13): it stays awake through the run and logs each minute's level over the whole minute, so nothing loud between samples is missed. That costs about 7.6 mA from the AAA, about 61 mAh per 8 h night, roughly 15 nights per alkaline cell (bench, board 1).
   - **Triple click:** shows the dose so far, bare ear, as a share of the daily allowance. The whole bar blinks for 3 s, and the faster it blinks, the more of the allowance is used: once a second at 0 %, twice a second at 50 %, and steadily lit at 100 %. A single click does nothing, so a press in a pocket doesn't light the fob.
 
   - **Stop:** another long press. The bar empties from red to green.

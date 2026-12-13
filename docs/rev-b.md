@@ -267,7 +267,7 @@ TLV61220 at 3.0 V: FB is 0.5 V, R1 = 1 MΩ, R2 = 200 kΩ. The datasheet wants at
 - 4 layers. Two would not route in 10.5 mm: the MCU's fan-out, the tag's lines and the mic's lines share one corridor, and the cell contacts' pads fill the middle of the back. The inner layers carry signals only, with no planes, and every layer under the coil stays clear. The NFC test board is 4 layers too (inner ones empty), so the coil sees the same stack-up.
 
 **Still open:**
-- Measure continuous A-weighting current on a CH32L103, on a devkit or on B1.
+- ~~Measure continuous A-weighting current on a CH32L103, on a devkit or on B1.~~ Measured on B1 board 1 (2026-12-13): 7.6 mA at the 1.5 V cell, about 11 mW, against the 6.3 mW estimated above. The mic takes 2.0 mA of it, the sleeping core at 12 MHz with the clock tree about 4 mA, the DSP 1.4 mA at 24 MHz (half of that at 12 MHz). B1's dosimeter now meters continuously; see [firmware/README.md](../firmware/README.md).
 
 ## The design review's main points
 

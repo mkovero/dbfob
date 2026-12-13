@@ -72,7 +72,6 @@
 #ifndef DOSE_PERIOD_S
 #define DOSE_PERIOD_S     60             // one sample per minute (make DOSE_PERIOD=10 for the bench)
 #endif
-#define DOSE_SAMPLE_MS    1000
 #define DOSE_MAX_S        (12 * 3600UL)  // stops by itself after this
 #define DOSE_SHOW_MS      3000
 #define DOSE_BLINK_SLOW_MS 1000          // blink period at 0 % of the daily allowance, shrinking linearly to 0 at 100 %
@@ -415,6 +414,19 @@ typedef struct {
 
 // Capture measure_ms of audio. With bar_duty set, the LED bar fills G -> R meanwhile: it confirms
 // the press and shows when the verdict comes. Prints one line, tagged `tag`.
+// HCLK 12 MHz (AHB /2) with SPI /8 keeps the mic at 1.5 MHz, so the samples are the same;
+// everything on the buses (SysTick, the LED timers, the ADC, the UART) runs at half speed. The UART's
+// divider follows, so its lines stay readable. Delay_Ms lasts twice as long at 12 MHz.
+static void clk_half(int on)
+{
+	if (on) RCC->CFGR0 = (RCC->CFGR0 & ~RCC_HPRE) | RCC_HPRE_DIV2;
+	else RCC->CFGR0 &= ~RCC_HPRE;
+	mic_presc = on ? SPI_BaudRatePrescaler_8 : SPI_BaudRatePrescaler_16;
+#if FUNCONF_USE_UARTPRINTF
+	USART1->BRR = ((FUNCONF_SYSTEM_CORE_CLOCK >> on) + FUNCONF_UART_PRINTF_BAUD / 2) / FUNCONF_UART_PRINTF_BAUD;
+#endif
+}
+
 // measure_wfi: sleep (WFI) between DMA interrupts instead of busy-waiting. measure_half: run the
 // measurement at HCLK 12 MHz. Both on since 2026-12-13: on board 1 the same level within 0.3 dB
 // (quiet room, LED bar off, dim and at 50 % PWM), cpu 61 %, no overruns, and 8.68 -> 7.85 mA at
@@ -429,14 +441,8 @@ static reading_t measure(const char *tag, uint32_t measure_ms, uint32_t bar_duty
 	dsp_reset((dsp_t *)&dsp, SETTLE_MS * FS_OUT_HZ_X2 / 2000);
 	isr_cycles = 0; overruns = 0;
 	capturing = 1;
-	// measure_half: HCLK 12 MHz (AHB /2) with SPI /8 keeps the mic at 1.5 MHz, so the samples are
-	// the same; everything on the buses (SysTick, the LED timers, the ADC) runs at half speed.
-	uint32_t tpm = FUNCONF_SYSTEM_CORE_CLOCK / 1000;          // SysTick ticks per ms
-	if (measure_half) {
-		RCC->CFGR0 = (RCC->CFGR0 & ~RCC_HPRE) | RCC_HPRE_DIV2;
-		mic_presc = SPI_BaudRatePrescaler_8;
-		tpm /= 2;
-	}
+	uint32_t tpm = FUNCONF_SYSTEM_CORE_CLOCK / 1000 >> measure_half;   // SysTick ticks per ms
+	if (measure_half) clk_half(1);
 	uint32_t t0 = ticks();
 	mic_start();
 	for (uint32_t ms = 0; ms < SETTLE_MS + measure_ms; ms += 50) {
@@ -453,10 +459,7 @@ static reading_t measure(const char *tag, uint32_t measure_ms, uint32_t bar_duty
 	mic_stop();
 	leds_bar(0, 0);
 	uint32_t total = ticks() - t0;
-	if (measure_half) {
-		RCC->CFGR0 &= ~RCC_HPRE;
-		mic_presc = SPI_BaudRatePrescaler_16;
-	}
+	if (measure_half) clk_half(0);
 
 	r.ms = dsp_mean_square((dsp_t *)&dsp);
 	int32_t dbfs = dsp_level_dbfs_q8((dsp_t *)&dsp);
@@ -535,6 +538,7 @@ static void spot_check(void)
 #define END_RUNNING       0
 #define END_STOPPED       1
 #define END_AUTO_OFF      2
+#define END_LOW_BATTERY   3
 #define END_NONE          4
 #define SPOT_NOT_IN_RUN   2047
 #define SPOT_OLD          2048
@@ -967,16 +971,20 @@ static void tag_url_dump(void)                            // at power-on: the ta
 }
 
 // ---- dosimeter -------------------------------------------------------------------------------
-// Long press starts it: the fob then wakes from Standby on the RTC's alarm every DOSE_PERIOD_S
-// and samples DOSE_SAMPLE_MS with the LEDs off. Each sample stands for one period. A triple
-// click shows the dose so far, a long press stops it, and it stops by itself after DOSE_MAX_S.
+// Long press starts it. Since 2026-12-13 it measures continuously: the fob stays awake for the
+// whole run, capturing at 12 MHz and asleep (WFI) between DMA interrupts, LEDs off, and every
+// DOSE_PERIOD_S by the RTC it logs the period's level (its mean square over all of it). Before, it
+// woke from Standby once a minute and sampled 1 s, which missed whatever fell between. A button
+// press pauses the capture while it is handled (the period's level is then over the rest of it).
+// A triple click shows the dose so far, a long press stops it, and it stops by itself after
+// DOSE_MAX_S, or with a weak cell.
 // The dose is the NIOSH one: 85 dBA for 8 h = 100 %, 3 dB exchange, so
 // dose = (T / 8 h) * 10^((LAeq - 85) / 10).
 //
 // Every wake from Standby is a reset, so nothing in RAM survives. The state lives in the ten
 // backup registers, and the time in the RTC, which runs from the LSI and counts seconds once
-// the LSI has been measured against the core clock. BRINGUP: all of this is untested on a board
-// (does the LSI run on in Standby, does the alarm wake it, what does Standby draw then).
+// the LSI has been measured against the core clock. A run no longer passes through Standby, but
+// its result does: a click after it ended still shows the dose.
 // DOSE_DONE: ended by itself (auto-off, weak cell), result kept. DOSE_SEEN: the same, after a long
 // press has shown it once; only then does a long press start a new run (and wipe the tag's log).
 enum { DOSE_OFF = 0, DOSE_ON = 0xD05E, DOSE_DONE = 0xD0D0, DOSE_SEEN = 0xD05A };
@@ -984,13 +992,10 @@ static struct {
 	uint16_t state, samples, valid;
 	uint64_t sum_ms;                                          // sum of the valid samples' mean squares
 	uint32_t stopped_s;                                       // elapsed time, once stopped
-	uint16_t next;                                            // the next sample is due at next * DOSE_PERIOD_S
+	uint16_t next;                                            // the period ends at next * DOSE_PERIOD_S
 	uint16_t logged;                                          // samples in the tag + 1; 0 = no log (the tag did not answer)
 } dose;
 static uint32_t lsi_hz;                                       // printed
-
-void RTCAlarm_IRQHandler(void) __attribute__((interrupt));
-void RTCAlarm_IRQHandler(void) { EXTI->INTFR = EXTI_Line17; }   // only if the alarm comes while awake
 
 #define SPIN(cond) for (uint32_t spin_ = 0; (cond) && spin_ < 400000; spin_++)   // a wait that ends
 
@@ -1107,29 +1112,6 @@ static void dose_load(void)
 static uint32_t dose_elapsed_s(void) { return dose.state == DOSE_ON ? rtc_cnt() : dose.stopped_s; }
 static int dose_due(void) { return dose.state == DOSE_ON && rtc_cnt() >= (uint32_t)dose.next * DOSE_PERIOD_S; }
 
-// Before every sleep with the dosimeter on: the alarm at the next sample's time, at least 2 s
-// ahead, waking Standby through EXTI line 17 (set up as the tag's FD line was in firmware/b1-fd).
-static void dose_arm(void)
-{
-	uint32_t now = rtc_cnt();
-	if ((uint32_t)dose.next * DOSE_PERIOD_S < now + 2) {
-		dose.next = (uint16_t)((now + 2) / DOSE_PERIOD_S + 1);
-		BKP->DATAR10 = dose.next;
-	}
-	uint32_t at = (uint32_t)dose.next * DOSE_PERIOD_S - 1;   // the alarm comes one count after the match
-	rtc_cfg(1);
-	RTC->ALRMH = (uint16_t)(at >> 16); RTC->ALRML = (uint16_t)at;
-	rtc_cfg(0);
-	RTC->CTLRH |= RTC_CTLRH_ALRIE;
-	SPIN(!(RTC->CTLRL & RTC_CTLRL_RTOFF));
-	RTC->CTLRL &= ~RTC_CTLRL_ALRF;
-	EXTI->RTENR |= EXTI_Line17;
-	EXTI->INTFR = EXTI_Line17;
-	EXTI->INTENR |= EXTI_Line17;
-	EXTI->EVENR |= EXTI_Line17;
-	NVIC_EnableIRQ(RTCAlarm_IRQn);
-}
-
 // Dose in dB relative to 100 %, Q8; INT32_MIN if there is nothing to show
 static int32_t dose_db_q8(void)
 {
@@ -1222,15 +1204,96 @@ static void spot_age(void)
 	tag_power(0);
 }
 
-static void dose_sample(void)
+// ---- continuous capture during a run ----
+static int pressed(void);
+// The period's accumulators. The DSP's own are moved here at every pause and at the period's end,
+// so a spot check (which uses the same DSP) in the middle of a period loses nothing.
+static struct {
+	uint64_t energy;
+	uint32_t n, overruns;
+	int32_t pcm_peak;
+	uint32_t cell_max, cell_min, vdd_min;                    // the supply, read once a second under load
+} per;
+
+static void per_clear(void)
 {
-	reading_t r = measure("dose_sample", DOSE_SAMPLE_MS, 0, 0);
+	per.energy = 0; per.n = 0; per.overruns = 0; per.pcm_peak = 0;
+	per.cell_max = 0; per.cell_min = per.vdd_min = UINT32_MAX;
+}
+
+static void per_take(void)                                 // with the DMA interrupt off or the capture stopped
+{
+	per.energy += dsp.energy; per.n += dsp.n; per.overruns += overruns;
+	if (dsp.pcm_peak > per.pcm_peak) per.pcm_peak = dsp.pcm_peak;
+	dsp.energy = 0; dsp.n = 0; dsp.peak = 0; dsp.pcm_peak = 0; overruns = 0;
+}
+
+static void dose_capture(int on)
+{
+	if (on) {
+		clk_half(1);
+		dsp_reset((dsp_t *)&dsp, SETTLE_MS * FS_OUT_HZ_X2 / 2000);   // filters settle after every (re)start
+		overruns = 0; isr_cycles = 0;
+		capturing = 1;
+		mic_start();
+	} else {
+		mic_stop();
+		per_take();
+		clk_half(0);
+	}
+}
+
+// The period is over: its level into the log and the dose. Called with the capture running.
+static void dose_period(void)
+{
+	NVIC_DisableIRQ(DMA1_Channel2_IRQn);
+	per_take();
+	NVIC_EnableIRQ(DMA1_Channel2_IRQn);
+	dsp_t m;
+	uint8_t *z = (uint8_t *)&m;
+	for (uint32_t k = 0; k < sizeof m; k++) z[k] = 0;
+	m.energy = per.energy; m.n = per.n;
+	reading_t r;
+	r.ms = dsp_mean_square(&m);
+	int32_t dbfs = dsp_level_dbfs_q8(&m);
+	r.dba = dbfs == INT32_MIN ? INT32_MIN : dbfs + CAL_DB_Q8;
+	r.overload = per.pcm_peak >= OVERLOAD_PCM;
+	r.invalid = !per.n || per.overruns || per.vdd_min < VDD_MIN_MV || (per.cell_min < CELL_MIN_MV && per.cell_min >= CELL_ABSENT_MV);
+	int weak = per.cell_max && per.cell_max < CELL_LOCKOUT_MV && per.cell_max >= CELL_ABSENT_MV;
+	printf("dose_period");
+	print_q8("dBA", r.dba);
+	printf(" n=%lu pcm_peak=%ld overruns=%lu cell=%lu..%lu vdd_min=%lu%s\n", (unsigned long)per.n, (long)per.pcm_peak,
+	       (unsigned long)per.overruns, (unsigned long)per.cell_min, (unsigned long)per.cell_max,
+	       (unsigned long)per.vdd_min, r.invalid ? " INVALID" : "");
+	per_clear();
 	dose_log_sample(&r);
 	dose.samples++;
 	if (!r.invalid) { dose.sum_ms += r.ms; dose.valid++; }
 	dose.next++;
 	dose_save();
-	if (dose_elapsed_s() >= DOSE_MAX_S) { dose_log_end(END_AUTO_OFF); dose_stop(DOSE_DONE); dose_print("auto_off"); }   // kept: a click still shows it
+	if (weak) { dose_log_end(END_LOW_BATTERY); dose_stop(DOSE_DONE); dose_print("low_battery"); }
+	else if (dose_elapsed_s() >= DOSE_MAX_S) { dose_log_end(END_AUTO_OFF); dose_stop(DOSE_DONE); dose_print("auto_off"); }   // kept: a click still shows it
+}
+
+// nap() during a run: capture until the button is pressed or the run ends. Also counts down a
+// fresh spot check (spot_fresh_ms), in steps of 50 ms.
+static void dose_listen(void)
+{
+	const uint32_t tpm = FUNCONF_SYSTEM_CORE_CLOCK / 1000 / 2;   // SysTick ticks per ms at 12 MHz
+	dose_capture(1);
+	for (uint32_t k = 0; dose.state == DOSE_ON && !pressed(); k++) {
+		uint32_t w0 = ticks();
+		while (ticks() - w0 < 50 * tpm && !pressed()) __WFI();   // the DMA interrupt comes every 0.17 ms
+		if (k % 20 == 0) {                                        // the supply, once a second
+			supply_t v = supply_mv();
+			if (v.cell > per.cell_max) per.cell_max = v.cell;
+			if (v.cell < per.cell_min) per.cell_min = v.cell;
+			if (v.vdd < per.vdd_min) per.vdd_min = v.vdd;
+		}
+		if (spot_fresh_ms) { if (spot_fresh_ms <= 50) spot_age(); else spot_fresh_ms -= 50; }
+		if (dose_due()) dose_period();
+	}
+	dose_capture(0);
 }
 
 static void wait_release(void);
@@ -1240,7 +1303,8 @@ static void dose_start(void)
 	int ok = rtc_start();
 	printf("dose rtc ok=%d lsi_hz=%lu\n", ok, (unsigned long)lsi_hz);
 	if (!ok) { rtc_stop(); dose.state = DOSE_OFF; show_invalid(DUTY_MAX); return; }
-	dose = (typeof(dose)){ .state = DOSE_ON };
+	dose = (typeof(dose)){ .state = DOSE_ON, .next = 1 };
+	per_clear();
 	dose.logged = dose_log_start() ? 1 : 0;
 	if (!dose.logged) printf("tag: no answer, this run is not logged\n");
 	dose_save();
@@ -1248,10 +1312,10 @@ static void dose_start(void)
 	leds_bar(0, 0);
 	dose_print("start");
 	// The long press is reported with the button still held: let go of it first, or the release
-	// click lands in the first sample, right at the mic (rev A read 101.5 dBA that way)
+	// click lands in the first period, right at the mic (rev A read 101.5 dBA that way). nap()
+	// then starts the capture.
 	wait_release();
 	Delay_Ms(RELEASE_QUIET_MS);
-	dose_sample();                                            // stands for the first period
 }
 
 // Dose as a fraction of the allowance, in permille (capped at 1000), from dose_db_q8
@@ -1465,15 +1529,19 @@ static void standby(void)
 // After a spot check it stays awake as well, polling, until the spot in the tag is marked old
 // (SPOT_FRESH_MS): Standby would lose the count, and the RTC only runs during a dosimeter run.
 // The time spent on events in between is not counted, so it can be a few seconds more.
+// During a dosimeter run it measures instead (dose_listen), until a press or the run's end.
 static void nap(void)
 {
-	if (dose.state == DOSE_ON) dose_arm();
-	while (pressed() && !dose_due()) { Delay_Ms(1); if (spot_fresh_ms && !--spot_fresh_ms) spot_age(); }
+	while (pressed()) { Delay_Ms(1); if (spot_fresh_ms && !--spot_fresh_ms) spot_age(); }
+	if (dose.state == DOSE_ON) {
+		dose_listen();
+		if (pressed()) return;
+	}
 #ifdef DBFOB_DEBUG_PRINTF
-	while (!pressed() && !dose_due()) { Delay_Ms(1); if (spot_fresh_ms && !--spot_fresh_ms) spot_age(); }
+	while (!pressed()) { Delay_Ms(1); if (spot_fresh_ms && !--spot_fresh_ms) spot_age(); }
 #else
-	while (spot_fresh_ms && !pressed() && !dose_due()) if (!--spot_fresh_ms) spot_age(); else Delay_Ms(1);
-	if (pressed() || dose_due()) return;
+	while (spot_fresh_ms && !pressed()) if (!--spot_fresh_ms) spot_age(); else Delay_Ms(1);
+	if (pressed()) return;
 	standby();
 #endif
 }
@@ -1527,6 +1595,9 @@ int main(void)
 #ifdef CONT_TEST
 		cont_floor();
 #endif
+#ifdef DOSE_AUTOSTART
+		dose_start();                                         // make RUN=1: as a long press would
+#endif
 #ifdef ULTRA_RAW
 		ultra_set();
 #endif
@@ -1536,7 +1607,6 @@ int main(void)
 		// `woke` set. The debug-printf build comes round here instead.
 		if (!woke) nap();
 		woke = 0;
-		if (dose_due()) dose_sample();                        // woken by the alarm
 		// Woken by the button: it reads high within a millisecond of its edge.
 		Delay_Ms(1);
 		if (!pressed()) continue;
