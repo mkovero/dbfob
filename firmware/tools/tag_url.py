@@ -12,8 +12,10 @@ The part after '#' (see docs/index.html, which draws it):
   battery, E no run yet), the last spot check (its level as a sample, then 12 bits in two digits:
   how many samples the run had when it was taken, 2047 = not during this run, plus 2048 once it is
   a minute old; '...' = none), then one base64url digit per sample: 0 invalid, 1..62 = 37 + n dBA,
-  63 = 100 dBA or more, or overloaded. Format B is the same with the spot always old; format A,
-  written before 2026-12-12, has no spot check.
+  63 = 100 dBA or more, or overloaded. Format D (2026-12-13) adds after every 10 samples two
+  digits for those 10 minutes: the cell under load (0 none, else 700 + 20 n mV) and the MCU's
+  temperature (0 none, else n - 30 C). Format B is C with the spot always old; format A, written
+  before 2026-12-12, has no spot check.
 """
 import math, struct, sys
 
@@ -60,12 +62,19 @@ def main():
             print(f'last spot check: {lv}, {when}' + (', under a minute old' if fresh else ''))
         elif f[0] != 'A':
             print('no spot check yet')
-        levels = []
-        for c in f[head:]:
+        levels, extras = [], []                              # extras: (after sample, cell mV, temp C)
+        body = f[head:]
+        for i, c in enumerate(body):
             if c not in ABC: break                         # '.' = not written
+            if f[0] == 'D' and i % 12 >= 10:
+                if i % 12 == 11:
+                    if body[i - 1] not in ABC: break
+                    cv, tv = ABC.index(body[i - 1]), ABC.index(c)
+                    extras.append((len(levels), 700 + 20 * cv if cv else None, tv - 30 if tv else None))
+                continue
             v = ABC.index(c)
             levels.append(None if v == 0 else 37 + v)
-        ends = ('running when read', 'stopped by long press', 'auto-off at 12 h', 'low battery', 'no run yet')
+        ends = ('running when read', 'stopped by long press', 'auto-off', 'low battery', 'no run yet')
         print(f'a sample every {period} s, {len(levels)} samples, {len(levels) * period / 3600:.2f} h, '
               f'{ends[ABC.index(f[2])]}')
         valid = [l for l in levels if l is not None]
@@ -75,6 +84,10 @@ def main():
             for name, off in (('bare ear', 0), ('with plugs', 12)):
                 print(f'LAeq {laeq - off:.1f} dBA  dose {100 * 10 ** ((laeq - off - 85) / 10) * hours / 8:.1f} %  ({name})')
             print(f'min {min(valid)}  max {max(valid)} dBA' + ('  (100 = 100 or more)' if max(valid) >= 100 else ''))
+        if extras:
+            print('cell under load, temperature, each over the 10 samples before:')
+            for n, c, t in extras:
+                print(f'  {n * period / 3600:5.2f} h  {"-" if c is None else f"{c / 1000:.2f}"} V  {"-" if t is None else t} C')
         if '--all' in sys.argv:
             for i, l in enumerate(levels):
                 t = i * period

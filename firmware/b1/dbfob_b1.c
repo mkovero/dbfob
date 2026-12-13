@@ -72,7 +72,7 @@
 #ifndef DOSE_PERIOD_S
 #define DOSE_PERIOD_S     60             // one sample per minute (make DOSE_PERIOD=10 for the bench)
 #endif
-#define DOSE_MAX_S        (12 * 3600UL)  // stops by itself after this
+#define DOSE_MAX_S        (8 * 3600UL)   // stops by itself after this (12 h until 2026-12-13)
 #define DOSE_SHOW_MS      3000
 #define DOSE_BLINK_SLOW_MS 1000          // blink period at 0 % of the daily allowance, shrinking linearly to 0 at 100 %
 
@@ -213,6 +213,7 @@ static void mic_stop(void)
 #define ADC_CH_CELL  7
 #define ADC_CH_VREF  17
 #define ADC_CH_CAL   18
+#define ADC_CH_TEMP  16
 
 static void adc_init(void)
 {
@@ -266,6 +267,23 @@ static supply_t supply_mv(void)
 	s.vdd = (uint32_t)VREFINT_MV * 4095 * 4 / (uint32_t)ref;
 	s.cell = (uint32_t)cell * VREFINT_MV / (uint32_t)ref;
 	return s;
+}
+
+// The die's temperature in 0.1 C, from the sensor's factory point at TS_BASE (low half: its
+// voltage in mV, high half: that temperature in C) and WCH's slope of -4.3 mV/C (their
+// TempSensor_Volt_To_Temper). INT32_MIN if the reference reads nothing. The die runs a little
+// above the air: 11 mW in the case.
+static int32_t temp_c10(void)
+{
+	adc_on();
+	int32_t off = (int32_t)adc_sum(ADC_CH_CAL, 4) - 2048 * 4;
+	int32_t ref = (int32_t)adc_sum(ADC_CH_VREF, 4) - off;
+	int32_t ts = (int32_t)adc_sum(ADC_CH_TEMP, 4) - off;
+	adc_off();
+	if (ref <= 0) return INT32_MIN;
+	uint32_t cal = *(const volatile uint32_t *)TS_BASE;
+	int32_t mv = ts * VREFINT_MV / ref;
+	return (int32_t)(cal >> 16) * 10 - (mv - (int32_t)(cal & 0xffff)) * 100 / 43;
 }
 
 // For the lockout, right after a wake, when the reference is still settling: wait ~1 ms (a plain
@@ -516,6 +534,9 @@ static void spot_check(void)
 //             run), plus 2048 once it is SPOT_FRESH_MS old. '...' = none yet. The page shows a
 //             fresh one first, large. The fob stays awake that long after a spot check to mark it.
 //   samples   0 = invalid, 1..62 = 37 + n dBA (1 = 38 or less), 63 = 100 dBA or more, or overload
+//             Format D (since 2026-12-13): after every TAG_LEN_EVERY samples two more digits, for
+//             those 10 periods: the cell under load (0 = none, else 700 + 20 n mV, 720..1960) and
+//             the MCU's temperature (0 = none, else n - 30 C, -29..+33). Format C has neither.
 // The message is one NDEF URI record in long form, so its two length fields sit at fixed places
 // in block 1. A sample rewrites one 16-byte block (4.5 ms in the EEPROM). The lengths are brought
 // up to date every TAG_LEN_EVERY samples and at the end, which keeps block 1 at about 75 writes a
@@ -663,7 +684,7 @@ static uint8_t tag_head(uint32_t at, uint32_t samples, int end)
 	case 11: return 0x04;
 	}
 	if (at < TAG_HDR) return TAG_URL[at - 12];
-	if (at == TAG_HDR) return 'C';
+	if (at == TAG_HDR) return 'D';
 	if (at == TAG_HDR + 1) return b64[DOSE_PERIOD_S / 10];
 	if (at == TAG_HDR + 2) return b64[end];
 	return tag_spot[at - TAG_SPOT];
@@ -696,7 +717,8 @@ static int tag_close(uint32_t samples, int end)
 	       tag_put(2, b, 2);                                  // the outer length last: the message is whole by then
 }
 
-// Tag powered: the format letter of the run it holds ('C' this one, 'B' the same with no fresh
+// Tag powered: the format letter of the run it holds ('D' this one, 'C' without the cell and the
+// temperature, 'B' as C with no fresh
 // spot, 'A' without the spot), 0 if none. Its spot goes into tag_spot.
 static int tag_holds(void)
 {
@@ -704,8 +726,8 @@ static int tag_holds(void)
 	if (!tag_read(1, b1) || !tag_read(2, b2)) return 0;
 	if (b1[0] != 0x03 || b1[1] != 0xFF || b1[4] != 0xC1) return 0;
 	uint8_t f = b2[TAG_HDR - 16];
-	if (f == 'B' || f == 'C') for (int i = 0; i < 3; i++) tag_spot[i] = b2[TAG_SPOT - 16 + i];
-	return f == 'A' || f == 'B' || f == 'C' ? f : 0;
+	if (f == 'B' || f == 'C' || f == 'D') for (int i = 0; i < 3; i++) tag_spot[i] = b2[TAG_SPOT - 16 + i];
+	return f == 'A' || f == 'B' || f == 'C' || f == 'D' ? f : 0;
 }
 _Static_assert(TAG_HDR >= 16 && TAG_SPOT + 2 < 32, "the format and the spot are in block 2");
 
@@ -726,7 +748,7 @@ static int dose_log_start(void)                           // an empty run in the
 {
 	tag_power(1);
 	int held = tag_holds();
-	if (held != 'B' && held != 'C') tag_spot[0] = tag_spot[1] = tag_spot[2] = '.';
+	if (held != 'B' && held != 'C' && held != 'D') tag_spot[0] = tag_spot[1] = tag_spot[2] = '.';
 	else if (tag_spot[0] != '.') tag_spot[1] = tag_spot[2] = b64[63];     // taken before this run, old
 	int ok = tag_empty(END_RUNNING);
 	tag_power(0);
@@ -737,7 +759,7 @@ static int dose_log_start(void)                           // an empty run in the
 // make flash DEMO=1: at power-on, put a finished example night into the tag, for showing the
 // phone side without a night's wait. The next dosimeter run overwrites it.
 #include "demo_run.h"
-static void tag_demo(void)
+static void tag_demo(void)                                // the demo run is in format C
 {
 	uint8_t blk[16];
 	uint32_t n = sizeof demo_run - 1;
@@ -745,7 +767,7 @@ static void tag_demo(void)
 	tag_power(1);
 	int ok = tag_format();
 	for (uint32_t at = 0; at < (TAG_END_BLOCK - 1) * 16 && ok; at++) {
-		blk[at % 16] = at == TAG_HDR + 1 ? DEMO_PERIOD : at < TAG_FIRST ? tag_head(at, n, DEMO_END) :
+		blk[at % 16] = at == TAG_HDR ? 'C' : at == TAG_HDR + 1 ? DEMO_PERIOD : at < TAG_FIRST ? tag_head(at, n, DEMO_END) :
 		               at < TAG_FIRST + n ? (uint8_t)demo_run[at - TAG_FIRST] : at == TAG_FIRST + n ? 0xFE : 0;
 		if (at % 16 == 15) ok &= tag_write(1 + at / 16, blk);
 	}
@@ -1151,17 +1173,27 @@ static uint8_t tag_level(const reading_t *r)              // a reading as one ch
 }
 
 // One sample into the tag. The lengths follow every TAG_LEN_EVERY samples.
-static void dose_log_sample(const reading_t *r)
+// dose.logged - 1 is the digits written: TAG_LEN_EVERY samples, then the cell and the temperature.
+#define TAG_GROUP         (TAG_LEN_EVERY + 2)
+static uint32_t dose_logged_samples(void)
 {
-	if (!dose.logged || dose.logged > TAG_MAX_SAMPLES) return;   // no log, or full (14 h at one a minute)
-	uint32_t n = dose.logged - 1;
+	uint32_t d = dose.logged ? dose.logged - 1 : 0;
+	return d - 2 * (d / TAG_GROUP);
+}
+
+// One sample into the tag; after every TAG_LEN_EVERY of them also `extra` (the cell and the
+// temperature digits) and the lengths.
+static void dose_log_sample(const reading_t *r, const uint8_t extra[2])
+{
+	if (!dose.logged || dose.logged + 2 > TAG_MAX_SAMPLES) return;   // no log, or full (12 h at one a minute)
+	uint32_t d = dose.logged - 1;
 	uint8_t c = tag_level(r);
 	tag_power(1);
-	int ok = tag_put(TAG_FIRST + n, &c, 1);
-	if (ok && (n + 1) % TAG_LEN_EVERY == 0) ok &= tag_close(n + 1, END_RUNNING);
+	int ok = tag_put(TAG_FIRST + d, &c, 1), grp = (d + 1) % TAG_GROUP == TAG_LEN_EVERY;
+	if (ok && grp) ok &= tag_put(TAG_FIRST + d + 1, extra, 2) & tag_close(d + 3, END_RUNNING);
 	tag_power(0);
-	if (ok) dose.logged++;
-	else printf("tag: write failed at sample %lu\n", (unsigned long)n);
+	if (ok) dose.logged += grp ? 3 : 1;
+	else printf("tag: write failed at digit %lu\n", (unsigned long)d);
 }
 
 static void dose_log_end(int end)
@@ -1178,12 +1210,13 @@ static void dose_log_end(int end)
 static uint32_t spot_fresh_ms;                            // counting down while the spot is fresh
 static void spot_log(const reading_t *r)
 {
-	uint32_t when = dose.state == DOSE_ON && dose.logged ? dose.logged - 1 : SPOT_NOT_IN_RUN;
-	uint8_t spot[3] = { tag_level(r), b64[when >> 6 & 63], b64[when & 63] }, c = 'C';
+	uint32_t when = dose.state == DOSE_ON && dose.logged ? dose_logged_samples() : SPOT_NOT_IN_RUN;
+	uint8_t spot[3] = { tag_level(r), b64[when >> 6 & 63], b64[when & 63] }, c;
 	tag_power(1);
 	int held = tag_holds(), ok = 1;
+	c = held == 'D' ? 'D' : 'C';
 	for (int i = 0; i < 3; i++) tag_spot[i] = spot[i];
-	if (held == 'B' || held == 'C') ok = tag_put(TAG_HDR, &c, 1) & tag_put(TAG_SPOT, spot, 3);
+	if (held == 'B' || held == 'C' || held == 'D') ok = tag_put(TAG_HDR, &c, 1) & tag_put(TAG_SPOT, spot, 3);
 	else if (!held) ok = tag_empty(END_NONE);
 	tag_power(0);
 	spot_fresh_ms = held != 'A' && ok ? SPOT_FRESH_MS : 0;
@@ -1197,7 +1230,7 @@ static void spot_age(void)
 	spot_fresh_ms = 0;
 	tag_power(1);
 	int held = tag_holds();
-	if (held == 'C' && tag_spot[0] != '.' && !(ABC_VAL(tag_spot[1]) & SPOT_OLD >> 6)) {
+	if ((held == 'C' || held == 'D') && tag_spot[0] != '.' && !(ABC_VAL(tag_spot[1]) & SPOT_OLD >> 6)) {
 		uint8_t hi = b64[ABC_VAL(tag_spot[1]) | SPOT_OLD >> 6];
 		if (!tag_put(TAG_SPOT + 1, &hi, 1)) printf("tag: marking the spot old failed\n");
 	}
@@ -1213,6 +1246,8 @@ static struct {
 	uint32_t n, overruns;
 	int32_t pcm_peak;
 	uint32_t cell_max, cell_min, vdd_min;                    // the supply, read once a second under load
+	uint32_t g_cell, g_cell_n;                               // over the tag's group of TAG_LEN_EVERY periods:
+	int32_t g_temp, g_temp_n;                                // the cell and the temperature, for their digits
 } per;
 
 static void per_clear(void)
@@ -1220,6 +1255,8 @@ static void per_clear(void)
 	per.energy = 0; per.n = 0; per.overruns = 0; per.pcm_peak = 0;
 	per.cell_max = 0; per.cell_min = per.vdd_min = UINT32_MAX;
 }
+
+static void group_clear(void) { per.g_cell = per.g_cell_n = 0; per.g_temp = per.g_temp_n = 0; }
 
 static void per_take(void)                                 // with the DMA interrupt off or the capture stopped
 {
@@ -1266,7 +1303,16 @@ static void dose_period(void)
 	       (unsigned long)per.overruns, (unsigned long)per.cell_min, (unsigned long)per.cell_max,
 	       (unsigned long)per.vdd_min, r.invalid ? " INVALID" : "");
 	per_clear();
-	dose_log_sample(&r);
+	uint8_t extra[2] = { 'A', 'A' };                         // 0 = none
+	uint32_t cell = per.g_cell_n ? per.g_cell / per.g_cell_n : 0;
+	int32_t t10 = per.g_temp_n ? per.g_temp / per.g_temp_n : INT32_MIN;
+	if (cell >= CELL_ABSENT_MV) { int v = ((int)cell - 700 + 10) / 20; extra[0] = b64[v < 1 ? 1 : v > 63 ? 63 : v]; }
+	if (t10 != INT32_MIN) { int v = (t10 + (t10 < 0 ? -5 : 5)) / 10 + 30; extra[1] = b64[v < 1 ? 1 : v > 63 ? 63 : v]; }
+	if ((dose_logged_samples() + 1) % TAG_LEN_EVERY == 0) {
+		printf("dose_group cell=%lu temp_c10=%ld\n", (unsigned long)cell, (long)t10);
+		group_clear();
+	}
+	dose_log_sample(&r, extra);
 	dose.samples++;
 	if (!r.invalid) { dose.sum_ms += r.ms; dose.valid++; }
 	dose.next++;
@@ -1289,6 +1335,9 @@ static void dose_listen(void)
 			if (v.cell > per.cell_max) per.cell_max = v.cell;
 			if (v.cell < per.cell_min) per.cell_min = v.cell;
 			if (v.vdd < per.vdd_min) per.vdd_min = v.vdd;
+			if (v.cell >= CELL_ABSENT_MV) { per.g_cell += v.cell; per.g_cell_n++; }
+			int32_t t = temp_c10();
+			if (t != INT32_MIN) { per.g_temp += t; per.g_temp_n++; }
 		}
 		if (spot_fresh_ms) { if (spot_fresh_ms <= 50) spot_age(); else spot_fresh_ms -= 50; }
 		if (dose_due()) dose_period();
@@ -1304,7 +1353,8 @@ static void dose_start(void)
 	printf("dose rtc ok=%d lsi_hz=%lu\n", ok, (unsigned long)lsi_hz);
 	if (!ok) { rtc_stop(); dose.state = DOSE_OFF; show_invalid(DUTY_MAX); return; }
 	dose = (typeof(dose)){ .state = DOSE_ON, .next = 1 };
-	per_clear();
+	printf("dose temp cal=%08lx now_c10=%ld\n", (unsigned long)*(const volatile uint32_t *)TS_BASE, (long)temp_c10());
+	per_clear(); group_clear();
 	dose.logged = dose_log_start() ? 1 : 0;
 	if (!dose.logged) printf("tag: no answer, this run is not logged\n");
 	dose_save();
