@@ -867,9 +867,29 @@ static void cont_phase(int n)
 	print_q8(" dBFS", dbfs); printf("\n");
 }
 
+static void cont_bench(void)                               // dsp_feed's cost: cycles per 64-byte block
+{
+	static uint8_t buf[64 * 16];
+	uint32_t x = 12345;
+	for (int i = 0; i < (int)sizeof buf; i++) {              // a noisy PDM-ish stream, about half ones
+		x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+		buf[i] = (uint8_t)x;
+	}
+	for (int rep = 0; rep < 3; rep++) {
+		dsp_reset((dsp_t *)&dsp, 0);
+		uint32_t t0 = ticks();
+		for (int i = 0; i < 1024; i++) dsp_feed((dsp_t *)&dsp, buf + 64 * (i & 15), 64);
+		uint32_t dt = ticks() - t0;
+		printf("bench: %lu cycles per 64-byte block (%lu per sample), level", (unsigned long)(dt / 1024),
+		       (unsigned long)(dt / 8192));
+		print_q8(" dBFS", dsp_level_dbfs_q8((dsp_t *)&dsp)); printf("\n");
+	}
+}
+
 static void cont_floor(void)
 {
 	Delay_Ms(3000);
+	cont_bench();
 	for (int i = 0; i < 3; i++) printf("light_mv=%lu\n", (unsigned long)light_mv());
 	cont_test();                                             // the real measure(): busy, WFI, WFI without processing
 	Delay_Ms(1500);

@@ -135,6 +135,17 @@ def write_cic_tables():
     with open(hdr, 'a') as fh:
         fh.write('// Squares 0..510 for the table multiply in dsp.c (the V003 has no multiplier).\n'
                  f'static const uint32_t SQ[511] = {{\n\t{",\n\t".join(", ".join(str(v) for v in sq[i:i + 12]) for i in range(0, 511, 12))}\n}};\n')
+    # Two-stage form (DSP_CIC_2STAGE): H64(z) = H8(z) H8(z^8), exactly. Stage 1 is the order-4 R = 8
+    # CIC over the bits as a 29-tap FIR, evaluated once per byte from the last four bytes:
+    # Ck[b] = sum over set bits j of byte b at age k bytes (x0 = MSB, first in time) of h8[8k + 7 - j].
+    h8 = np.ones(1, dtype=np.int64)
+    for _ in range(4): h8 = np.convolve(h8, np.ones(8, dtype=np.int64))
+    h8 = list(h8) + [0] * (32 - len(h8))
+    c = {k: [sum(h8[8 * k + 7 - j] for j in range(8) if b & (0x80 >> j)) for b in range(256)] for k in range(4)}
+    with open(hdr, 'a') as fh:
+        fh.write('// Stage-1 tables of the two-stage CIC (DSP_CIC_2STAGE), see dsp.c.\n')
+        for k in range(4):
+            fh.write(f'static const uint16_t C{k}[256] = {{\n\t{rows(c[k])}\n}};\n')
     print('wrote', os.path.normpath(hdr))
 
 

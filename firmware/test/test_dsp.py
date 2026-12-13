@@ -27,7 +27,11 @@ def check(name, ok, msg):
     if not ok: fails.append(name)
 
 
+EXTRA = os.environ.get('DSP_CFLAGS', '').split()   # e.g. DSP_CFLAGS=-DDSP_CIC_2STAGE: the rest under B1's build
+
+
 def build(extra=()):
+    extra = [*EXTRA, *extra]
     so = os.path.join(tempfile.mkdtemp(), 'libdsp.so')
     subprocess.run(['gcc', '-O2', '-Wall', '-Wextra', '-Werror', '-fsanitize=undefined',
                     '-fno-sanitize-recover', '-shared', '-fPIC', '-DDSP_TEST_HOOK', *extra, '-I', SRC,
@@ -69,6 +73,9 @@ def main():
     n = lib.run_bytes(data, len(data), out, 400)
     ref = cic_reference(data)
     check('CIC closed form', n == len(ref) and list(out[:n]) == ref, f'{n} samples compared')
+    for flags in (['-DDSP_CIC_2STAGE'], ['-DDSP_CIC_2STAGE', '-DDSP_DIAG']):
+        n2 = build(flags).run_bytes(data, len(data), out, 400)
+        check(f'CIC two-stage {" ".join(flags)}', n2 == len(ref) and list(out[:n2]) == ref, f'{n2} samples compared')
 
     errs = [abs(lib.db10_q8(x) / 256 - 10 * math.log10(x)) for x in [1, 2, 3, 10, 1000, 12345, 2**27, 2**40, 10**15]]
     check('log', max(errs) < 0.05, f'worst {max(errs):.3f} dB')

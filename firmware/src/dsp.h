@@ -8,10 +8,14 @@
 #define DSP_FS (1L << 18)
 
 typedef struct {
-	// CIC order 4: integrators run at the bit rate (8 bits per call of the byte step)
+	// CIC order 4: integrators run at the bit rate (8 bits per call of the byte step), or with
+	// DSP_CIC_2STAGE at the byte rate, after a stage-1 FIR (dsp.c)
 	uint32_t i1, i2, i3, i4;
 	uint32_t d1, d2, d3, d4;      // comb delays
 	uint8_t phase;                // bytes into the current output sample (0..7)
+#ifdef DSP_CIC_2STAGE
+	uint8_t p1, p2, p3;           // the last three bytes, for stage 1 (dsp.c)
+#endif
 	// A-weighting: four first-order high-pass sections, then one correction biquad
 	int32_t hx[4], hy[4], he[4];  // he: fed-back quantisation remainders (dsp.c)
 	int32_t bx1, bx2, by1, by2;

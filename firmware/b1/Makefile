@@ -27,6 +27,8 @@ TARGET_MCU := CH32L103
 TARGET_MCU_PACKAGE := CH32L103F8U6
 ADDITIONAL_C_FILES := ../src/dsp.c ../src/hunter.c
 EXTRA_CFLAGS := -I../src
+# The L103 has flash to spare: the two-stage CIC (2 KB of tables) cuts the DSP's cycles (../src/dsp.c)
+EXTRA_CFLAGS += -DDSP_CIC_2STAGE
 ifeq ($(CPHA),1)
 EXTRA_CFLAGS += -DMIC_CPHA=1
 endif
