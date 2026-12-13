@@ -55,7 +55,7 @@ def main():
         head = 3 if f[0] == 'A' else 6
         if f[0] != 'A' and all(c in ABC for c in f[3:6]):
             v, at = ABC.index(f[3]), ABC.index(f[4]) * 64 + ABC.index(f[5])
-            fresh = f[0] == 'C' and not at & 2048
+            fresh = f[0] in 'CD' and not at & 2048
             at &= 2047
             lv = 'invalid' if v == 0 else f'{37 + v}{"+" if v == 63 else ""} dBA'
             when = 'not during this run' if at == 2047 else f'during the run, after {at} samples ({at * period / 3600:.2f} h)'

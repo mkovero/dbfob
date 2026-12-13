@@ -96,7 +96,7 @@ function decode(frag) {
     const [v, hi, lo] = [...frag.slice(3, 6)].map(c => ABC.indexOf(c));
     if (v >= 0 && hi >= 0 && lo >= 0) {
       const at = (hi * 64 + lo) & 2047;
-      spot = { level: v === 0 ? null : 37 + v, at: at === 2047 ? null : at, fresh: f === 'C' && hi < 32 };
+      spot = { level: v === 0 ? null : 37 + v, at: at === 2047 ? null : at, fresh: (f === 'C' || f === 'D') && hi < 32 };
     }
   }
   const levels = [], extras = [], body = frag.slice(head);   // extras: { at: samples before, cell V, temp C }
