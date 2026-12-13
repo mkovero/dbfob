@@ -396,6 +396,8 @@ typedef struct {
 
 // Capture measure_ms of audio. With bar_duty set, the LED bar fills G -> R meanwhile: it confirms
 // the press and shows when the verdict comes. Prints one line, tagged `tag`.
+static int measure_wfi;                                     // sleep between DMA interrupts while measuring
+
 static reading_t measure(const char *tag, uint32_t measure_ms, uint32_t bar_duty, uint32_t light)
 {
 	reading_t r;
@@ -408,9 +410,13 @@ static reading_t measure(const char *tag, uint32_t measure_ms, uint32_t bar_duty
 	mic_start();
 	for (uint32_t ms = 0; ms < SETTLE_MS + measure_ms; ms += 50) {
 		if (bar_duty) leds_bar((ms + 50) * 4 / (SETTLE_MS + measure_ms), bar_duty);
-		// Busy-wait, as rev A (sleeping between DMA interrupts hung there). BRINGUP: try WFI here,
-		// it is most of what a continuous meter would save.
-		Delay_Ms(50);
+		// Busy-wait, as rev A (sleeping between DMA interrupts hung there), or with measure_wfi
+		// sleep until each DMA interrupt (Sleep mode: SysTick, DMA and SPI run on). Being tried
+		// on the bench (CONT=1) for a continuous dosimeter.
+		if (measure_wfi) {
+			uint32_t w0 = ticks();
+			while (ticks() - w0 < 50 * (FUNCONF_SYSTEM_CORE_CLOCK / 1000)) __WFI();
+		} else Delay_Ms(50);
 		supply_t s = supply_mv();                             // the supply under load, throughout
 		if (s.vdd < low.vdd) low.vdd = s.vdd;
 		if (s.cell < low.cell) low.cell = s.cell;
@@ -750,6 +756,24 @@ static void ultra_set(void)
 	ultra_one(set, 3, 3, SPI_BaudRatePrescaler_8, 0);
 	printf("ultra set=%d done\n", set);
 	for (int i = 0; i < 2; i++) { leds_bar(4, DUTY_MIN * 4); Delay_Ms(100); leds_bar(0, 0); Delay_Ms(100); }
+}
+#endif
+
+#ifdef CONT_TEST
+// make flash CONT=1: a bench test for a continuous dosimeter. Double click: 20 s measuring with
+// the CPU busy-waiting, 2 s idle, 20 s measuring with it asleep between DMA interrupts (WFI), all
+// with the LEDs off; one green blink between and two at the end. Log the cell current on the DMM;
+// the debug build prints both readings (dBA, CPU load and overruns must match).
+static void cont_test(void)
+{
+	(void)spot_check;
+	for (int wfi = 0; wfi < 2; wfi++) {
+		measure_wfi = wfi;
+		measure(wfi ? "cont wfi=1" : "cont wfi=0", 20000, 0, 0);
+		for (int i = 0; i <= wfi; i++) { led_set(LED_G, DUTY_MIN * 4); Delay_Ms(100); led_set(LED_NONE, 0); Delay_Ms(200); }
+		if (!wfi) Delay_Ms(1700);
+	}
+	measure_wfi = 0;
 }
 #endif
 
@@ -1374,6 +1398,8 @@ int main(void)
 		switch (ev) {
 #ifdef ULTRA_RAW
 		case EV_DOUBLE: ultra_set(); break;
+#elif defined CONT_TEST
+		case EV_DOUBLE: cont_test(); break;
 #else
 		case EV_DOUBLE: spot_check(); break;
 #endif
