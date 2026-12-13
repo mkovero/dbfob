@@ -415,7 +415,11 @@ typedef struct {
 
 // Capture measure_ms of audio. With bar_duty set, the LED bar fills G -> R meanwhile: it confirms
 // the press and shows when the verdict comes. Prints one line, tagged `tag`.
-static int measure_wfi;                                     // sleep between DMA interrupts while measuring
+// measure_wfi: sleep (WFI) between DMA interrupts instead of busy-waiting. measure_half: run the
+// measurement at HCLK 12 MHz. Both on since 2026-12-13: on board 1 the same level within 0.3 dB
+// (quiet room, LED bar off, dim and at 50 % PWM), cpu 61 %, no overruns, and 8.68 -> 7.85 mA at
+// the cell against 12.0 mA busy at 24 MHz (firmware/README.md). The CONT=1 build compares them.
+static int measure_wfi = 1, measure_half = 1;
 
 static reading_t measure(const char *tag, uint32_t measure_ms, uint32_t bar_duty, uint32_t light)
 {
@@ -425,17 +429,23 @@ static reading_t measure(const char *tag, uint32_t measure_ms, uint32_t bar_duty
 	dsp_reset((dsp_t *)&dsp, SETTLE_MS * FS_OUT_HZ_X2 / 2000);
 	isr_cycles = 0; overruns = 0;
 	capturing = 1;
+	// measure_half: HCLK 12 MHz (AHB /2) with SPI /8 keeps the mic at 1.5 MHz, so the samples are
+	// the same; everything on the buses (SysTick, the LED timers, the ADC) runs at half speed.
+	uint32_t tpm = FUNCONF_SYSTEM_CORE_CLOCK / 1000;          // SysTick ticks per ms
+	if (measure_half) {
+		RCC->CFGR0 = (RCC->CFGR0 & ~RCC_HPRE) | RCC_HPRE_DIV2;
+		mic_presc = SPI_BaudRatePrescaler_8;
+		tpm /= 2;
+	}
 	uint32_t t0 = ticks();
 	mic_start();
 	for (uint32_t ms = 0; ms < SETTLE_MS + measure_ms; ms += 50) {
 		if (bar_duty) leds_bar((ms + 50) * 4 / (SETTLE_MS + measure_ms), bar_duty);
-		// Busy-wait, as rev A (sleeping between DMA interrupts hung there), or with measure_wfi
-		// sleep until each DMA interrupt (Sleep mode: SysTick, DMA and SPI run on). Being tried
-		// on the bench (CONT=1) for a continuous dosimeter.
-		if (measure_wfi) {
-			uint32_t w0 = ticks();
-			while (ticks() - w0 < 50 * (FUNCONF_SYSTEM_CORE_CLOCK / 1000)) __WFI();
-		} else Delay_Ms(50);
+		// Sleep until each DMA interrupt (Sleep mode: SysTick, DMA and SPI run on); this hung rev A's
+		// V003, not the L103. Or busy-wait (measure_wfi = 0).
+		uint32_t w0 = ticks();
+		if (measure_wfi) while (ticks() - w0 < 50 * tpm) __WFI();
+		else while (ticks() - w0 < 50 * tpm);
 		supply_t s = supply_mv();                             // the supply under load, throughout
 		if (s.vdd < low.vdd) low.vdd = s.vdd;
 		if (s.cell < low.cell) low.cell = s.cell;
@@ -443,6 +453,10 @@ static reading_t measure(const char *tag, uint32_t measure_ms, uint32_t bar_duty
 	mic_stop();
 	leds_bar(0, 0);
 	uint32_t total = ticks() - t0;
+	if (measure_half) {
+		RCC->CFGR0 &= ~RCC_HPRE;
+		mic_presc = SPI_BaudRatePrescaler_16;
+	}
 
 	r.ms = dsp_mean_square((dsp_t *)&dsp);
 	int32_t dbfs = dsp_level_dbfs_q8((dsp_t *)&dsp);
@@ -795,7 +809,7 @@ static void cont_test(void)
 		for (int i = 0; i <= phase; i++) { led_set(LED_G, DUTY_MIN * 4); Delay_Ms(100); led_set(LED_NONE, 0); Delay_Ms(200); }
 		if (phase < 2) Delay_Ms(1700);
 	}
-	measure_wfi = 0; dsp_skip = 0;
+	measure_wfi = 1; dsp_skip = 0;
 }
 #endif
 
@@ -886,14 +900,27 @@ static void cont_bench(void)                               // dsp_feed's cost: c
 	}
 }
 
+// Round 4, the real measure() at 12 MHz: 8 s each, cpu, overruns and level printed by measure().
+static void cont_clk12(void)
+{
+	static const struct { uint8_t half, wfi, bar; const char *tag; } p[] = {
+		{ 0, 0, 0, "m24 busy" }, { 0, 1, 0, "m24 wfi" }, { 1, 0, 0, "m12 busy" }, { 1, 1, 0, "m12 wfi" },
+		{ 0, 1, 1, "m24 wfi bar" }, { 1, 1, 1, "m12 wfi bar" }, { 0, 1, 2, "m24 wfi bar half" }, { 1, 1, 2, "m12 wfi bar half" },
+	};
+	for (int n = 0; n < (int)(sizeof p / sizeof p[0]); n++) {
+		measure_half = p[n].half; measure_wfi = p[n].wfi;
+		measure(p[n].tag, 8000, p[n].bar == 2 ? PWM_TOP / 2 : p[n].bar ? DUTY_MIN * 4 : 0, 0);
+		measure_half = 1; measure_wfi = 1;
+		Delay_Ms(1500);
+	}
+}
+
 static void cont_floor(void)
 {
 	Delay_Ms(3000);
 	cont_bench();
-	for (int i = 0; i < 3; i++) printf("light_mv=%lu\n", (unsigned long)light_mv());
-	cont_test();                                             // the real measure(): busy, WFI, WFI without processing
-	Delay_Ms(1500);
-	for (int n = 0; n < (int)(sizeof cont_cfg / sizeof cont_cfg[0]); n++) { cont_phase(n); Delay_Ms(1500); }
+	cont_clk12();
+	(void)cont_phase; (void)cont_test;
 	for (;;) Delay_Ms(1000);                                 // no Standby: the programmer can reflash at any time
 }
 #endif
