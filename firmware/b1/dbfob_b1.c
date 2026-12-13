@@ -138,6 +138,7 @@ static void core_mul(uint32_t mul)
 }
 
 // ---- PDM capture: SPI1 RX-only master + DMA1 channel 2 ---------------------------------------
+static volatile int dsp_skip;                             // CONT=1 bench test: capture without the processing
 void DMA1_Channel2_IRQHandler(void) __attribute__((interrupt));
 void DMA1_Channel2_IRQHandler(void)
 {
@@ -149,7 +150,7 @@ void DMA1_Channel2_IRQHandler(void)
 		if (f & DMA1_IT_HT2) ultra_copy(pdm);
 		if (f & DMA1_IT_TC2) ultra_copy(pdm + 64);
 	} else
-	if (capturing) {
+	if (capturing && !dsp_skip) {
 		if (f & DMA1_IT_HT2) dsp_feed((dsp_t *)&dsp, pdm, 64);
 		if (f & DMA1_IT_TC2) dsp_feed((dsp_t *)&dsp, pdm + 64, 64);
 	}
@@ -762,18 +763,21 @@ static void ultra_set(void)
 #ifdef CONT_TEST
 // make flash CONT=1: a bench test for a continuous dosimeter. Double click: 20 s measuring with
 // the CPU busy-waiting, 2 s idle, 20 s measuring with it asleep between DMA interrupts (WFI), all
-// with the LEDs off; one green blink between and two at the end. Log the cell current on the DMM;
+// with the LEDs off; n green blinks after phase n. Log the cell current on the DMM;
 // the debug build prints both readings (dBA, CPU load and overruns must match).
+// Then 10 s more asleep, with the interrupt skipping the processing: the floor of Sleep mode, mic
+// and DMA, so the difference is what the processing costs. Three blinks at the end.
 static void cont_test(void)
 {
 	(void)spot_check;
-	for (int wfi = 0; wfi < 2; wfi++) {
-		measure_wfi = wfi;
-		measure(wfi ? "cont wfi=1" : "cont wfi=0", 20000, 0, 0);
-		for (int i = 0; i <= wfi; i++) { led_set(LED_G, DUTY_MIN * 4); Delay_Ms(100); led_set(LED_NONE, 0); Delay_Ms(200); }
-		if (!wfi) Delay_Ms(1700);
+	for (int phase = 0; phase < 3; phase++) {
+		measure_wfi = phase > 0;
+		dsp_skip = phase == 2;
+		measure(phase == 0 ? "cont busy" : phase == 1 ? "cont wfi" : "cont wfi_nodsp", phase == 2 ? 10000 : 20000, 0, 0);
+		for (int i = 0; i <= phase; i++) { led_set(LED_G, DUTY_MIN * 4); Delay_Ms(100); led_set(LED_NONE, 0); Delay_Ms(200); }
+		if (phase < 2) Delay_Ms(1700);
 	}
-	measure_wfi = 0;
+	measure_wfi = 0; dsp_skip = 0;
 }
 #endif
 
