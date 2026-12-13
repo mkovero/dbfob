@@ -1,11 +1,11 @@
 # Settings and the clock from the phone, over NFC
 
-A sketch, written 2026-12-13. Nothing here is built. This covers B1's firmware and the page; the hardware stays as it is.
+**Parked (2026-12-13), by the owner's choice:** a plan for later, not current work. A sketch, written 2026-12-13. Nothing here is built. This covers B1's firmware and the page; the hardware stays as it is.
 
 The fob sends data out already: the tag hands a phone `https://fob.mui.fi/#…` and the page draws the run. This sketch adds the other direction, kept small. The page writes one short record to the tag. The fob reads it when the phone has gone, applies it and flashes the LEDs. The record does two things:
 
 - **Sets the clock.** A run then carries its start time, so the page can label the chart 23:10 … 07:10 instead of 0 h … 8 h.
-- **Changes settings.** The period, the auto-off time and the earplug allowance, without the programmer. The calibration trim is also possible, but it should stay hidden.
+- **Changes settings.** The period, the auto-off time, the earplug allowance, A or C weighting, and what the hunter hunts, without the programmer. The calibration trim is also possible, but it should stay hidden.
 
 ## What the phone can do
 
@@ -36,7 +36,7 @@ The page cannot confirm that the fob applied the record without another tap, so 
 
 ## The settings record
 
-NDEF external type `mui.fi:c` (TNF 4), short record, a 12-byte payload. 3 bytes of header, 8 of type and 12 of payload: 23 bytes in the message. Little-endian:
+NDEF external type `mui.fi:c` (TNF 4), short record, a 13-byte payload. 3 bytes of header, 8 of type and 13 of payload: 24 bytes in the message. Little-endian:
 
 | Byte | Field | Range | Now (compiled in) |
 |---|---|---|---|
@@ -47,17 +47,32 @@ NDEF external type `mui.fi:c` (TNF 4), short record, a 12-byte payload. 3 bytes 
 | 7 | auto-off, in hours | 1–24 | `DOSE_MAX_S` 8 h |
 | 8 | calibration trim, in 0.1 dB, signed | ±12.7 dB | added to `CAL_DB_Q8` |
 | 9 | the earplugs' allowance, in dB | 0–30 | `PLUG_DB` 12 |
-| 10–11 | CRC-16/CCITT-FALSE over bytes 0–9 | | |
+| 10 | modes: bit 0 the meter's weighting (0 A, 1 C), bit 1 what the hunter hunts (0 ultrasound, 1 the meter's weighting) | | A, ultrasound |
+| 11–12 | CRC-16/CCITT-FALSE over bytes 0–10 | | |
 
 The time-only write (flags = 1) is the common one: **Set clock** on the page.
 
-The tag holds 872 bytes, so the page and the fob both refuse a period and an auto-off that would not fit in it. At one sample, plus 2 digits per 10 samples, that means hours × 3600 / period × 1.2 ≤ about 800. So 8 h needs a period of 60 s or more, and at 10 s the limit is about 2 h. The fob clamps the auto-off rather than rejecting the record, and says so in its `printf` line.
+The tag holds 872 bytes, so the page and the fob both refuse a period and an auto-off that would not fit in it. At one sample, plus 2 digits per 10 samples, that means hours × 3600 / period × 1.2 ≤ about 800 (with format `E` it is a few characters less). So 8 h needs a period of 60 s or more, and at 10 s the limit is about 2 h. The fob clamps the auto-off rather than rejecting the record, and says so in its `printf` line.
+
+### Weighting and the hunter
+
+These were added to the plan on 2026-12-13, at the owner's request.
+
+- **C weighting** is not in the DSP yet. A is four first-order high-pass sections (poles 20.6, 20.6, 107.7 and 737.9 Hz), then one correction biquad (`firmware/src/filters.h`). C keeps only the two 20.6 Hz sections and needs its own correction for the 12.2 kHz low-pass pair, so the chain gets shorter, not longer.
+  - `tools/design_filters.py` would make the second table.
+  - `dsp.c` picks the table at the start of a measurement.
+  - Check it on the host the way A was checked.
+- **The weighting applies to the spot check and the dosimeter alike.** The address must say which was used: format `E` gets one more digit (A or C), and the page labels its levels dBA or dBC.
+  - With C, the run's "dose" is not the regulation dose, which is defined in A-weighted level. The page should show C runs as level only, or mark their dose as not comparable.
+  - C is the useful one for bass-heavy noise (clubs, engines), where A plays down what the ear still takes.
+- **The weighted hunter** finds audible sources: the bar follows the meter's weighted level (A or C as set) with the same baseline, 3 dB per LED and 0.4 s smoothing as the ultrasound hunter. It runs at the meter's 1.5 MHz clock instead of 4.5 MHz, so it draws less. The ultrasound hunter stays the default.
+  - It is useful for finding which fan or appliance hums. With C, it is also useful for low hum that A hides.
 
 The calibration trim goes behind a `?dev` switch on the page. A wrong trim silently shifts every reading, and calibrating with the legged Tag-Connect clipped on works today.
 
 ## Where the fob keeps the settings
 
-There is no room in the backup registers: `DATAR1`–`DATAR10` all hold the dose state. Flash would work but needs page-erase code. The tag is better: **the last user block, 0x37, outside the NDEF message** (past its `FE` terminator, where phones do not look), holds the 10 payload bytes and their CRC.
+There is no room in the backup registers: `DATAR1`–`DATAR10` all hold the dose state. Flash would work but needs page-erase code. The tag is better: **the last user block, 0x37, outside the NDEF message** (past its `FE` terminator, where phones do not look), holds the 11 settings bytes and their CRC.
 
 - It survives a cell change, unlike the backup registers.
 - The fob reads it at every wake that measures: the tag is powered for the run anyway, and the spot check adds one 16-byte read (a few ms at the current bit-banged speed).
@@ -74,7 +89,7 @@ Today the RTC runs only during a run. `rtc_start` sets its prescaler from the LS
 - **The RTC keeps running in Standby** after the clock is set: `rtc_stop` leaves it on if the clock is set.
   - The 2026-12-05 bench run showed that the LSI and the RTC alarm work in Standby. Their current was below the resolution of the 100 mA range, so it still has to be measured on a fixed µA range (the meter's autorange resets the fob on wake).
 - **A run's start** is the counter at the long press. It is kept in RAM, which is safe because a run no longer passes through Standby, and the run's time is counted from it. `rtc_start` then only re-measures the LSI and rewrites the prescaler, without touching the counter.
-- **The address gets the start:** a format `E`, which is `D` plus 4 base64url digits of minutes since 2026-01-01 UTC (2²⁴ minutes is 31 years), after the spot. `....` means the clock was not set. The page puts clock times on the x axis in the phone's own time zone and keeps reading `A` to `D`.
+- **The address gets the start:** a format `E`, which is `D` plus, after the spot, one digit for the weighting (A or C) and 4 base64url digits of minutes since 2026-01-01 UTC (2²⁴ minutes is 31 years). `....` means the clock was not set. The page puts clock times on the x axis in the phone's own time zone and keeps reading `A` to `D`.
 
 Accuracy:
 
@@ -90,7 +105,7 @@ The catch: it only works for a tap during the run, not for a log read the next d
 
 ## The cost
 
-- **Firmware:** the FD wake in `standby()`, the read-parse-rewrite of the message, block 0x37, the settings in RAM instead of `#define`s, and the RTC changes. My guess is 1–1.5 KB, against about 34 KB free (30,356 of 65,536).
+- **Firmware:** the FD wake in `standby()`, the read-parse-rewrite of the message, block 0x37, the settings in RAM instead of `#define`s, the RTC changes, a second weighting table and the weighted hunter. My guess is 1.5–2 KB, against about 34 KB free (30,356 of 65,536).
 - **The page:** Web NFC write, a settings form, the `localStorage` copy and restore, and the clock axis. This is most of the work, as it was for the camera readout.
 - **Current:** a few ms awake per tap; the LSI in Standby (to measure).
 
@@ -101,3 +116,4 @@ The catch: it only works for a tap during the run, not for a log read the next d
 3. The FD wake path in the dosimeter firmware: does a read-only tap cost what is expected, and does the button still wake during the 10 s wait?
 4. The settings record end to end, then the clock and format `E`.
 5. The per-sample length update (the cheaper clock), which is independent of the rest.
+6. C weighting: the filter table and a host check, then the weighting digit on the page, then the weighted hunter.
