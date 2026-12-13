@@ -1,0 +1,103 @@
+# Settings and the clock from the phone, over NFC
+
+A sketch, written 2026-12-13. Nothing here is built. This covers B1's firmware and the page; the hardware stays as it is.
+
+The fob sends data out already: the tag hands a phone `https://fob.mui.fi/#…` and the page draws the run. This sketch adds the other direction, kept small. The page writes one short record to the tag. The fob reads it when the phone has gone, applies it and flashes the LEDs. The record does two things:
+
+- **Sets the clock.** A run then carries its start time, so the page can label the chart 23:10 … 07:10 instead of 0 h … 8 h.
+- **Changes settings.** The period, the auto-off time and the earplug allowance, without the programmer. The calibration trim is also possible, but it should stay hidden.
+
+## What the phone can do
+
+| | Read the log | Write the record |
+|---|---|---|
+| Android, Chrome | yes (address) | yes, Web NFC (`NDEFReader.write`) |
+| iPhone | yes (address) | no: Safari has no Web NFC; only a native app could |
+
+Web NFC writes whole NDEF messages only. It cannot reach the NT3H2111's SRAM or pass-through mode, and it cannot send the tag's password. So the record goes into the tag's EEPROM as a second record of the message, and the tag stays open. It is open today as well: any NFC writer app can overwrite the log.
+
+## The flow
+
+1. A tap opens the page as now. It shows the run, plus a **Fob settings** button on Android. The button is greyed out while a run is going (end `A`), because the fob writes the tag every period then and the two writes would collide.
+2. The page first stores its own address, which is the whole log, in `localStorage`. Then it calls `NDEFReader.write()` with two records:
+   1. the URL record, byte for byte the address the page was opened with, so a tap still opens the page and the log survives;
+   2. the settings record (below).
+3. The user holds the phone on the tip. The tag runs from the field (its supply from PB14 is off) and takes the write.
+4. The phone's field pulls FD low. That wakes the fob from Standby through EXTI line 0, which `firmware/b1-fd` showed works at no extra Standby current. The fob waits for FD to go high again (the phone has gone), giving up after 10 s. Then it powers the tag and reads the message (872 bytes, 55 blocks over I²C).
+5. With no settings record, it is an ordinary read tap: back to Standby. That costs a few milliseconds per tap, plus the wait for the phone to leave.
+6. With a settings record, the fob checks the version and the CRC and applies the record. It then **rewrites the message in its own layout**: the URL record alone, at the fixed offsets `tag_put` relies on. It flashes the result:
+   - green twice: applied;
+   - red twice: rejected (bad CRC, unknown version, out of range, or a run going).
+7. On the next tap the page sees the new period, and the start time once a run has started.
+
+A write cut short by pulling the phone away can garble the log: Chrome rewrites the message from its start. The page holds the copy from step 2 and offers **Restore the log**, which writes the URL record back alone.
+
+The page cannot confirm that the fob applied the record without another tap, so the LEDs are the confirmation. The fob is in the hand at that moment anyway.
+
+## The settings record
+
+NDEF external type `mui.fi:c` (TNF 4), short record, a 12-byte payload. 3 bytes of header, 8 of type and 12 of payload: 23 bytes in the message. Little-endian:
+
+| Byte | Field | Range | Now (compiled in) |
+|---|---|---|---|
+| 0 | version | 1 | |
+| 1 | flags: bit 0 the time is valid, bit 1 the settings are valid | | |
+| 2–5 | time: seconds since 2026-01-01 00:00 UTC | u32 | |
+| 6 | period, in 10 s | 1–63 | `DOSE_PERIOD_S` 60 → 6 |
+| 7 | auto-off, in hours | 1–24 | `DOSE_MAX_S` 8 h |
+| 8 | calibration trim, in 0.1 dB, signed | ±12.7 dB | added to `CAL_DB_Q8` |
+| 9 | the earplugs' allowance, in dB | 0–30 | `PLUG_DB` 12 |
+| 10–11 | CRC-16/CCITT-FALSE over bytes 0–9 | | |
+
+The time-only write (flags = 1) is the common one: **Set clock** on the page.
+
+The tag holds 872 bytes, so the page and the fob both refuse a period and an auto-off that would not fit in it. At one sample, plus 2 digits per 10 samples, that means hours × 3600 / period × 1.2 ≤ about 800. So 8 h needs a period of 60 s or more, and at 10 s the limit is about 2 h. The fob clamps the auto-off rather than rejecting the record, and says so in its `printf` line.
+
+The calibration trim goes behind a `?dev` switch on the page. A wrong trim silently shifts every reading, and calibrating with the legged Tag-Connect clipped on works today.
+
+## Where the fob keeps the settings
+
+There is no room in the backup registers: `DATAR1`–`DATAR10` all hold the dose state. Flash would work but needs page-erase code. The tag is better: **the last user block, 0x37, outside the NDEF message** (past its `FE` terminator, where phones do not look), holds the 10 payload bytes and their CRC.
+
+- It survives a cell change, unlike the backup registers.
+- The fob reads it at every wake that measures: the tag is powered for the run anyway, and the spot check adds one 16-byte read (a few ms at the current bit-banged speed).
+- It costs 16 bytes of log: `TAG_MAX_SAMPLES` loses 16 samples, 841 → 825.
+- A blank or bad block means the compiled-in defaults, so a fob fresh from `make flash` behaves as now.
+
+The compile-time `#error` checks on `DOSE_PERIOD_S` become range checks on the record. The period digit in the address already exists, so the page reads a changed period without any change to the format.
+
+## The clock
+
+Today the RTC runs only during a run. `rtc_start` sets its prescaler from the LSI measured against the core clock and zeroes the counter, and `rtc_stop` turns it off at the end. With the clock set:
+
+- **The RTC counter is the wall clock:** seconds since 2026-01-01 UTC. `rtc_cfg(1)`, write `CNTH`/`CNTL`, `rtc_cfg(0)`. A counter of 2²⁴ or more (about 194 days past the epoch, so after mid-2026) means set. A counter zeroed for a run never gets that far.
+- **The RTC keeps running in Standby** after the clock is set: `rtc_stop` leaves it on if the clock is set.
+  - The 2026-12-05 bench run showed that the LSI and the RTC alarm work in Standby. Their current was below the resolution of the 100 mA range, so it still has to be measured on a fixed µA range (the meter's autorange resets the fob on wake).
+- **A run's start** is the counter at the long press. It is kept in RAM, which is safe because a run no longer passes through Standby, and the run's time is counted from it. `rtc_start` then only re-measures the LSI and rewrites the prescaler, without touching the counter.
+- **The address gets the start:** a format `E`, which is `D` plus 4 base64url digits of minutes since 2026-01-01 UTC (2²⁴ minutes is 31 years), after the spot. `....` means the clock was not set. The page puts clock times on the x axis in the phone's own time zone and keeps reading `A` to `D`.
+
+Accuracy:
+
+- **The set:** the phone writes its own time. The fob reads it a second or two later, when the phone has left. Within 2 s.
+- **Drift:** the LSI drifts with temperature, and the HSI it is measured against is a 1–2 % oscillator. Re-measuring at each run start keeps the rate right to about the HSI's error, but the time lost while idle stays lost. At 1 %: about 15 min a day, about 5 min over an 8 h run. **The clock is good for the same evening, not for a week.** The page should show its age ("clock set 3 days ago") and offer to set it again.
+  - The board has no 32 kHz crystal.
+
+## A cheaper clock without writing, for iPhones too
+
+During a run the newest sample is at most one period old, so a tap during a run fixes the time on its own: the page takes its own clock as the time of the last sample. Today the lengths are updated every 10 samples, so the page sees a run up to 10 min stale. Updating them at every sample makes that one period: block 1 then takes about 480 writes a night instead of about 75, about 1000 nights of the EEPROM's 500k cycles.
+
+The catch: it only works for a tap during the run, not for a log read the next day. It is still worth doing first, because it needs no Web NFC.
+
+## The cost
+
+- **Firmware:** the FD wake in `standby()`, the read-parse-rewrite of the message, block 0x37, the settings in RAM instead of `#define`s, and the RTC changes. My guess is 1–1.5 KB, against about 34 KB free (30,356 of 65,536).
+- **The page:** Web NFC write, a settings form, the `localStorage` copy and restore, and the clock axis. This is most of the work, as it was for the camera readout.
+- **Current:** a few ms awake per tap; the LSI in Standby (to measure).
+
+## Open, to try on board 1 in this order
+
+1. Standby current with the LSI and the RTC running, on a fixed µA range.
+2. What Chrome actually writes. Write the two records from a test page on the Galaxy S22, then dump the tag over USART. Does it abbreviate `https://` (prefix byte 4)? Long record form? This decides whether the rewrite in step 6 moves the log or only fixes the header and the terminator.
+3. The FD wake path in the dosimeter firmware: does a read-only tap cost what is expected, and does the button still wake during the 10 s wait?
+4. The settings record end to end, then the clock and format `E`.
+5. The per-sample length update (the cheaper clock), which is independent of the rest.
