@@ -222,8 +222,22 @@ static void adc_init(void)
 	ADC1->SAMPTR1 = 0x00ffffff;                              // longest sample time on every channel:
 	ADC1->SAMPTR2 = 0x3fffffff;                              // the cell comes through 4.7 kOhm
 	ADC1->RSQR1 = 0; ADC1->RSQR2 = 0;
-	ADC1->CTLR2 = ADC_ADON | ADC_EXTSEL | ADC_EXTTRIG | ADC_TSVREFE;
+	ADC1->CTLR2 = ADC_EXTSEL | ADC_EXTTRIG;                  // powered only around a reading: see adc_on
 }
+
+// On, the ADC (ADON) and the reference and temperature buffer (TSVREFE) draw 0.9 mA each at the cell,
+// 20 % of the continuous-measuring current (board 1, CONT=1 round 2), so they are on only while a
+// reading is taken. A reading after 0 to 1000 us from power-up matched one with the ADC left on,
+// within the 7 mV noise (adc_sum drops its first conversion, and the sample time is the longest):
+// About 10 us is margin, as a plain loop: this also runs before SystemInit, without SysTick
+// (30 us on the 8 MHz HSI, 3 us at hunter's 72 MHz).
+static void adc_on(void)
+{
+	ADC1->CTLR2 |= ADC_ADON | ADC_TSVREFE;
+	for (volatile int i = 0; i < 60; i++);
+}
+
+static void adc_off(void) { ADC1->CTLR2 &= ~(ADC_ADON | ADC_TSVREFE); }
 
 static uint32_t adc_sum(int channel, int n)               // sum of n conversions; one more is dropped first
 {
@@ -243,9 +257,11 @@ typedef struct { uint32_t vdd, cell; } supply_t;          // mV
 static supply_t supply_mv(void)
 {
 	supply_t s = { 0, 0 };
+	adc_on();
 	int32_t off = (int32_t)adc_sum(ADC_CH_CAL, 4) - 2048 * 4;
 	int32_t ref = (int32_t)adc_sum(ADC_CH_VREF, 4) - off;
 	int32_t cell = (int32_t)adc_sum(ADC_CH_CELL, 4) - off;
+	adc_off();
 	if (ref <= 0) return s;
 	if (cell < 0) cell = 0;
 	s.vdd = (uint32_t)VREFINT_MV * 4095 * 4 / (uint32_t)ref;
@@ -341,6 +357,7 @@ static void leds_bar(int n, uint32_t duty) { leds_mask((1u << n) - 1, duty); }
 static uint32_t light_mv(void)
 {
 	leds_mask(0, 0);
+	adc_on();
 	int32_t off = ((int32_t)adc_sum(ADC_CH_CAL, 4) - 2048 * 4) / 4;
 	int32_t ref = (int32_t)adc_sum(ADC_CH_VREF, 4) / 4 - off;
 	funPinMode(PA1, GPIO_CFGLR_OUT_2Mhz_PP);                 // discharge the junction
@@ -355,6 +372,7 @@ static uint32_t light_mv(void)
 	ADC1->CTLR2 |= ADC_SWSTART;                              // one conversion, channel still selected
 	while (!(ADC1->STATR & ADC_EOC));
 	int32_t v = (int32_t)(ADC1->RDATAR & 0xfff) - off;
+	adc_off();
 	funPinMode(PA1, GPIO_CFGLR_OUT_2Mhz_AF_PP);              // back to the PWM
 	if (ref <= 0 || v < 0) return 0;
 	return (uint32_t)v * VREFINT_MV / (uint32_t)ref;
@@ -783,7 +801,8 @@ static void cont_test(void)
 
 #ifdef CONT_TEST
 // What the floor of continuous measuring is made of. Runs by itself at power-on (after flashing),
-// so the programmer can drive it: phases of 8 s with 1.5 s of plain idle between, LEDs off.
+// so the programmer can drive it: first cont_test (the button's test), then phases of 8 s with
+// 1.5 s of plain idle between, LEDs off.
 // Afterwards it stays awake and idle (no Standby), so the next flash needs no button press.
 // Round 3, the clock: all asleep (WFI) with the capture running, ADC, LED timers and unused
 // clocks off. Each prints cpu %, overruns and the level (dBFS) when DSP is on.
@@ -851,6 +870,9 @@ static void cont_phase(int n)
 static void cont_floor(void)
 {
 	Delay_Ms(3000);
+	for (int i = 0; i < 3; i++) printf("light_mv=%lu\n", (unsigned long)light_mv());
+	cont_test();                                             // the real measure(): busy, WFI, WFI without processing
+	Delay_Ms(1500);
 	for (int n = 0; n < (int)(sizeof cont_cfg / sizeof cont_cfg[0]); n++) { cont_phase(n); Delay_Ms(1500); }
 	for (;;) Delay_Ms(1000);                                 // no Standby: the programmer can reflash at any time
 }
