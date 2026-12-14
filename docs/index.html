@@ -2,23 +2,18 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="theme-color" content="#000">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>dbfob: your night</title>
 <style>
+  /* always dark: the page is read in dark rooms, often right after a spot check */
   :root {
-    --bg: #fbfaf7; --fg: #1c1b19; --dim: #6b6862; --line: #d9d5cc; --card: #ffffff;
-    --level: #2b2a27; --dose: #1f5fbf; --cell: #2f7d32; --temp: #b3261e;
-    --green: #dff1dc; --yellow: #fbf2c4; --orange: #fde2c8; --red: #f9d3d3;
-    --ok: #2f7d32; --warn: #a66a00; --bad: #b3261e;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #151514; --fg: #ece9e2; --dim: #9c988f; --line: #3a3833; --card: #1e1d1b;
-      --level: #ece9e2; --dose: #7fb0ff; --cell: #7fd083; --temp: #ff8a80;
-      --green: #1f3320; --yellow: #3a3413; --orange: #40290f; --red: #451c1c;
-      --ok: #7fd083; --warn: #f0b84a; --bad: #ff8a80;
-    }
+    color-scheme: dark;
+    --bg: #000; --fg: #e6e3dc; --dim: #9c988f; --line: #2e2c28; --card: #0e0e0d;
+    --level: #e6e3dc; --dose: #7fb0ff; --cell: #7fd083; --temp: #ff8a80;
+    --green: #15261a; --yellow: #2e2a0f; --orange: #36220c; --red: #3b1616;
+    --ok: #7fd083; --warn: #f0b84a; --bad: #ff8a80;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg);
@@ -32,6 +27,8 @@
   .fact { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
   .fact b { display: block; font-size: 1.3rem; font-variant-numeric: tabular-nums; }
   .fact span { color: var(--dim); font-size: .8rem; }
+  .fact b small { font-size: .7em; font-weight: 600; margin-left: .15em; }
+  .facts.three .fact { padding: 10px 9px; }
   figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 6px 6px; }
   svg { display: block; width: 100%; height: auto; }
   svg text { fill: var(--dim); font: 11px system-ui, sans-serif; font-variant-numeric: tabular-nums; }
@@ -230,7 +227,6 @@ function show() {
   // the spot check: first and large while it is fresh (under a minute old), else a line after the run
   const sp = run.spot, band = l => BANDS.find(([hi]) => l <= hi)[1], lv = l => l >= 100 ? '100+' : l;
   let oldSpot = null;
-  const plugLv = sp && sp.level !== null ? (sp.level - PLUG_DB) + (sp.level >= 100 ? '+' : '') : null;   // 100+ is a lower bound
   if (sp && sp.fresh && sp.level !== null) {
     const now = document.createElement('div');
     now.className = 'now';
@@ -242,13 +238,8 @@ function show() {
     line('unit ' + band(sp.level), 'dB(A)');
     document.querySelector('main').before(now);
   } else if (sp) {
-    const when = sp.at === null ? (run.none ? '' : ' (not during this run)')
-      : ` (during the run, at ${hm(sp.at * run.period)})`;
     oldSpot = Object.assign(document.createElement('p'), { className: 'spot', textContent: sp.level === null
-      ? `Last spot check${when}: no valid reading.`
-      : `Last spot check${when}: ${lv(sp.level)} dBA, ${band(sp.level)} for bare ears; ` +
-        `with earplugs (${PLUG_DB} dB) ${plugLv} dBA, ${band(sp.level - PLUG_DB)}.` +
-        (sp.level >= 100 ? ' 100+ means 100 dBA or more.' : '') });
+      ? 'Last spot check: no valid reading' : `Last spot check ${lv(sp.level)} dB(A)` });
   }
   const done = () => { if (oldSpot) out.append(oldSpot); };
   if (run.none) { document.getElementById('sub').textContent = 'No dosimeter run yet: a long press starts one.'; done(); return; }
@@ -262,35 +253,42 @@ function show() {
     ? `Over the limit for bare ears. With earplugs (${PLUG_DB} dB) it would have been ${pct(st.plug)} %.`
     : `Bare ears. With earplugs (${PLUG_DB} dB): ${pct(st.plug)} %.`);
   const facts = add('div', 'facts');
-  for (const [v, k] of [[st.laeq.toFixed(0) + ' dBA', 'average level'], [(st.max >= 100 ? '100+' : st.max) + ' dBA', run.continuous ? 'loudest minute' : 'loudest minute sampled'],
-                        [hm(st.seconds), 'measured'], [st.valid + (st.valid < st.n ? ' of ' + st.n : ''), 'samples']]) {
+  // continuous (format D): no sample count, only the time that could not be measured, if any
+  const missing = st.n - st.valid;
+  const facts4 = [[st.laeq.toFixed(0) + '|dB(A)', 'average'],
+                  [(st.max >= 100 ? '100+' : st.max) + '|dB(A)', run.continuous ? 'loudest' : 'loudest sampled'],
+                  [hm(st.seconds), run.continuous && missing ? `measured, ${hm(missing * run.period)} missing` : 'measured']];
+  if (!run.continuous) facts4.push([st.valid + (st.valid < st.n ? ' of ' + st.n : ''), 'samples']);
+  if (facts4.length === 3) { facts.classList.add('three'); facts.style.gridTemplateColumns = 'repeat(3, 1fr)'; }
+  for (const [v, k] of facts4) {
     const f = document.createElement('div'); f.className = 'fact';
-    const b = document.createElement('b'); b.textContent = v;
+    const b = document.createElement('b'); const [num, unit] = String(v).split('|');
+    b.textContent = num; if (unit) b.append(Object.assign(document.createElement('small'), { textContent: unit }));
     const s = document.createElement('span'); s.textContent = k;
     f.append(b, s); facts.append(f);
   }
   const fig = add('figure');
   fig.append(chart(run, st));
   const cap = document.createElement('figcaption'); cap.className = 'key';
-  cap.innerHTML = '<i style="border-color:var(--level)"></i>level, dBA (left)' +
-    '<i style="border-color:var(--dose)"></i>dose so far, bare ears (right)' +
+  cap.innerHTML = '<i style="border-color:var(--level)"></i>dB(A)' +
+    '<i style="border-color:var(--dose)"></i>for bare ear' +
     '<i style="border-color:var(--dose);border-top-style:dashed"></i>with earplugs' +
-    (run.spot && run.spot.at !== null && run.spot.level !== null ? ' ◆ last spot check' : '');
+    (run.spot && run.spot.at !== null && run.spot.level !== null ? ' &nbsp;◆ last spot check' : '');
   fig.append(cap);
   if (run.extras.length) {
     const f2 = add('figure');
     f2.style.marginTop = '12px';
     f2.append(chart2(run, st));
     const c2 = document.createElement('figcaption'); c2.className = 'key';
-    c2.innerHTML = '<i style="border-color:var(--cell)"></i>cell under load, V (left)' +
-      '<i style="border-color:var(--temp)"></i>fob temperature, °C (right), each over 10 min';
+    c2.innerHTML = '<i style="border-color:var(--cell)"></i>battery (V)' +
+      '<i style="border-color:var(--temp)"></i>temperature (°C), over 10 min';
     f2.append(c2);
   }
   done();
   add('p', 'note', (run.continuous ? `The fob measured all the time; each point is the average over ${run.period} s. `
     : `One ${run.period >= 60 ? 'second' : 'short sample'} is measured every ${run.period} s and stands for the whole interval. `) +
-    `The allowance is the NIOSH one: 85 dBA for 8 hours is 100 %, and every 3 dB more halves the time.` +
-    (st.top ? ` ${st.top} sample${st.top > 1 ? 's' : ''} read 100 dBA or more (red dots): those are lower bounds, so the true dose is higher.` : ''));
+    `The allowance is the NIOSH one: 85 dB(A) for 8 hours is 100 %, and every 3 dB more halves the time.` +
+    (st.top ? ` ${st.top} ${run.continuous ? 'point' : 'sample'}${st.top > 1 ? 's' : ''} read 100 dB(A) or more (red dots): those are lower bounds, so the true dose is higher.` : ''));
 }
 addEventListener('hashchange', show);
 show();

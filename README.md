@@ -74,14 +74,14 @@ The catch is that a keyfob lives in a pocket. A pocket reads 10–20 dB low with
 
 ## On the phone
 
-The fob's NFC tag holds a web address with the readings packed after the `#`. Any phone that reads NFC tags (most Androids, iPhone XS and later) opens it in the browser on a tap: no app, no pairing, no account. The page, [fob.mui.fi](https://fob.mui.fi/) ([docs/index.html](docs/index.html)), is static and loads nothing else; the browser never sends the part after `#` to the server, so the readings stay on the phone. The tag is passive, so this works even with the cell dead or removed. Hold the phone's NFC spot (the top of the back on most phones) against the fob's tip.
+The fob's NFC tag holds a web address with the readings packed after the `#`. Any phone that reads NFC tags (most Androids, iPhone XS and later) opens it in the browser on a tap: no app, no pairing, no account. The page, [fob.mui.fi](https://fob.mui.fi/) ([docs/index.html](docs/index.html)), is static, black (it is read in dark rooms) and loads nothing else; the browser never sends the part after `#` to the server, so the readings stay on the phone. The tag is passive, so this works even with the cell dead or removed. Hold the phone's NFC spot (the top of the back on most phones) against the fob's tip.
 
 <table><tr>
 <td width="50%"><img src="docs/img/phone-spot.png" alt="A fresh spot check on the phone: 92 dB(A) in orange on black"></td>
-<td width="50%"><img src="docs/img/phone-night.png" alt="A dosimeter night on the phone: dose 3 % of the daily allowance, the level and running dose over 8 h, the cell voltage and the temperature, the last spot check"></td>
+<td width="50%"><img src="docs/img/phone-night.png" alt="A dosimeter night on the phone, black background: 3 % of the daily allowance, the level and the dose over 8 h, battery and temperature, the last spot check"></td>
 </tr><tr>
 <td><b>Right after a spot check</b> (for a minute): the level, large, in its band's colour on black, readable at arm's length in a dark club.</td>
-<td><b>After a dosimeter run</b>, or during one: the share of the daily allowance with and without plugs, the level and the dose over the night, the cell under load and the fob's temperature every 10 minutes, and the last spot check. A tap during a run shows it up to the last 10 minutes.</td>
+<td><b>After a dosimeter run</b>, or during one: the share of the daily allowance with and without plugs, the average and loudest level, the level and the dose over the night, the battery voltage and the fob's temperature every 10 minutes, and the last spot check. A tap during a run shows it up to the last 10 minutes.</td>
 </tr></table>
 
 The night shown is rev A's example night re-encoded for the page; its cell and temperature lines are made up, until a full B1 night is read from a tag. `tools/tag_url.py` decodes the same address on a computer; the format is described at the top of [docs/index.html](docs/index.html).
