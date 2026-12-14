@@ -39,7 +39,8 @@
 #define CAL_DB_Q8         (131 * 256)
 #define PLUG_DB           12             // the blinking LED's assumed attenuation
 // PCM peak above this fraction of full scale (after the CIC) = treat as overload -> red
-#define OVERLOAD_PCM      ((DSP_FS * 9) / 10)
+#define OVERLOAD_PCM      DSP_CLIP
+#define DOSE_CLIP_SHARE   100            // a dose period is overloaded if 1/this of its samples clipped
 // The edge SPI1 samples the mic's data on: 0 = rising (as rev A), 1 = falling. The bring-up test
 // read a plausible stream on both. BRINGUP: keep the one with the lower quiet-room floor.
 #ifndef MIC_CPHA
@@ -507,6 +508,65 @@ static void show_two(int bare, int plugs, uint32_t duty)
 }
 
 static void spot_log(const reading_t *r);
+
+#ifdef DSP_FEAT
+// make FEAT=1 PRINTF=debug: a double click streams FEAT_S seconds of feature frames over the debug
+// terminal instead of the spot check, for tuning a key-rattle filter on a computer
+// (../tools/feat.py). Per frame of DSP_FEAT_N samples (2.7 ms), four bytes in hex: the
+// A-weighted, the first-difference (high frequencies) and the unweighted mean square, each as
+// (dBFS + 120) * 2 (0 = none), and the count of clipped samples. 24 MHz, as a spot check.
+#define FEAT_S    30
+#define FEAT_RING 1024
+static volatile uint32_t feat_w, feat_r, feat_drop;
+static uint8_t feat_ring[FEAT_RING][4];
+static int32_t feat_fs_q8;                                 // dsp_db10_q8 of a full-scale frame
+static uint8_t feat_q(uint64_t e)
+{
+	if (!e) return 0;
+	int32_t v = (dsp_db10_q8(e) - feat_fs_q8 + 120 * 256) / 128;
+	return v < 1 ? 1 : v > 255 ? 255 : (uint8_t)v;
+}
+void dsp_frame(uint64_t a, uint64_t d, uint64_t x, uint32_t clip)
+{
+	uint32_t w = feat_w;
+	if (w - feat_r >= FEAT_RING) { feat_drop++; return; }
+	uint8_t *f = feat_ring[w % FEAT_RING];
+	f[0] = feat_q(a); f[1] = feat_q(d); f[2] = feat_q(x); f[3] = clip > 255 ? 255 : (uint8_t)clip;
+	feat_w = w + 1;
+}
+static void feat_flush(int all)
+{
+	static const char hx[] = "0123456789abcdef";
+	char line[16 * 8 + 3];
+	while (feat_w - feat_r >= (all ? 1u : 16u)) {
+		uint32_t k = 0;
+		for (; k < 16 && feat_r != feat_w; k++, feat_r++)
+			for (int j = 0; j < 4; j++) {
+				uint8_t b = feat_ring[feat_r % FEAT_RING][j];
+				line[k * 8 + j * 2] = hx[b >> 4]; line[k * 8 + j * 2 + 1] = hx[b & 15];
+			}
+		line[k * 8] = 0;
+		printf("F %s\n", line);
+	}
+}
+static void feat_capture(void)
+{
+	feat_fs_q8 = dsp_db10_q8((uint64_t)DSP_FEAT_N << 35);
+	printf("feat start cal_q8=%ld frame=%d fs_x2=%d s=%d\n", (long)CAL_DB_Q8, DSP_FEAT_N, FS_OUT_HZ_X2, FEAT_S);
+	feat_w = feat_r = feat_drop = 0;
+	dsp_reset((dsp_t *)&dsp, SETTLE_MS * FS_OUT_HZ_X2 / 2000);
+	overruns = 0;
+	capturing = 1;
+	leds_bar(1, PWM_TOP / 50);
+	uint32_t t0 = ticks();
+	mic_start();
+	while (ticks() - t0 < (uint32_t)FEAT_S * (FUNCONF_SYSTEM_CORE_CLOCK / 1000) * 1000) feat_flush(0);
+	mic_stop();
+	leds_bar(0, 0);
+	feat_flush(1);
+	printf("feat end frames=%lu drop=%lu overruns=%lu\n", (unsigned long)feat_w, (unsigned long)feat_drop, (unsigned long)overruns);
+}
+#endif
 
 static void spot_check(void)
 {
@@ -1243,7 +1303,7 @@ static int pressed(void);
 // so a spot check (which uses the same DSP) in the middle of a period loses nothing.
 static struct {
 	uint64_t energy;
-	uint32_t n, overruns;
+	uint32_t n, overruns, clip_n;
 	int32_t pcm_peak;
 	uint32_t cell_max, cell_min, vdd_min;                    // the supply, read once a second under load
 	uint32_t g_cell, g_cell_n;                               // over the tag's group of TAG_LEN_EVERY periods:
@@ -1252,7 +1312,7 @@ static struct {
 
 static void per_clear(void)
 {
-	per.energy = 0; per.n = 0; per.overruns = 0; per.pcm_peak = 0;
+	per.energy = 0; per.n = 0; per.overruns = 0; per.pcm_peak = 0; per.clip_n = 0;
 	per.cell_max = 0; per.cell_min = per.vdd_min = UINT32_MAX;
 }
 
@@ -1260,9 +1320,9 @@ static void group_clear(void) { per.g_cell = per.g_cell_n = 0; per.g_temp = per.
 
 static void per_take(void)                                 // with the DMA interrupt off or the capture stopped
 {
-	per.energy += dsp.energy; per.n += dsp.n; per.overruns += overruns;
+	per.energy += dsp.energy; per.n += dsp.n; per.overruns += overruns; per.clip_n += dsp.clip_n;
 	if (dsp.pcm_peak > per.pcm_peak) per.pcm_peak = dsp.pcm_peak;
-	dsp.energy = 0; dsp.n = 0; dsp.peak = 0; dsp.pcm_peak = 0; overruns = 0;
+	dsp.energy = 0; dsp.n = 0; dsp.peak = 0; dsp.pcm_peak = 0; dsp.clip_n = 0; overruns = 0;
 }
 
 static void dose_capture(int on)
@@ -1294,12 +1354,14 @@ static void dose_period(void)
 	r.ms = dsp_mean_square(&m);
 	int32_t dbfs = dsp_level_dbfs_q8(&m);
 	r.dba = dbfs == INT32_MIN ? INT32_MIN : dbfs + CAL_DB_Q8;
-	r.overload = per.pcm_peak >= OVERLOAD_PCM;
+	// Overloaded only if a real share of the period clipped. A key striking the case right at the
+	// mic clips for a few ms; with any clip counting, one knock marked the whole minute as 100+.
+	r.overload = per.n && per.clip_n >= per.n / DOSE_CLIP_SHARE;
 	r.invalid = !per.n || per.overruns || per.vdd_min < VDD_MIN_MV || (per.cell_min < CELL_MIN_MV && per.cell_min >= CELL_ABSENT_MV);
 	int weak = per.cell_max && per.cell_max < CELL_LOCKOUT_MV && per.cell_max >= CELL_ABSENT_MV;
 	printf("dose_period");
 	print_q8("dBA", r.dba);
-	printf(" n=%lu pcm_peak=%ld overruns=%lu cell=%lu..%lu vdd_min=%lu%s\n", (unsigned long)per.n, (long)per.pcm_peak,
+	printf(" n=%lu clip_n=%lu pcm_peak=%ld overruns=%lu cell=%lu..%lu vdd_min=%lu%s\n", (unsigned long)per.n, (unsigned long)per.clip_n, (long)per.pcm_peak,
 	       (unsigned long)per.overruns, (unsigned long)per.cell_min, (unsigned long)per.cell_max,
 	       (unsigned long)per.vdd_min, r.invalid ? " INVALID" : "");
 	per_clear();
@@ -1645,6 +1707,10 @@ int main(void)
 #ifdef CONT_TEST
 		cont_floor();
 #endif
+#ifdef DSP_FEAT
+		feat_capture();                                       // one at power-on as well
+		(void)spot_check;
+#endif
 #ifdef DOSE_AUTOSTART
 		dose_start();                                         // make RUN=1: as a long press would
 #endif
@@ -1671,6 +1737,8 @@ int main(void)
 		case EV_DOUBLE: ultra_set(); break;
 #elif defined CONT_TEST
 		case EV_DOUBLE: cont_test(); break;
+#elif defined DSP_FEAT
+		case EV_DOUBLE: feat_capture(); break;
 #else
 		case EV_DOUBLE: spot_check(); break;
 #endif

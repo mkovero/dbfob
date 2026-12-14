@@ -14,6 +14,9 @@
 #                  spot check), for ../tools/ultra_spectrum.py: is there anything above 20 kHz to see?
 #   make CPHA=1  - sample the mic's data on the clock's falling edge instead (bring-up comparison)
 #   make DOSE_PERIOD=10 - dosimeter period of 10 s instead of 60 (bench)
+#   make flash FEAT=1 PRINTF=debug && make monitor | tee keys.log
+#                - a double click streams 30 s of feature frames (level, high band, clipping per
+#                  2.7 ms) instead of the spot check, for ../tools/feat.py: tuning a key-rattle filter
 #   make flash RUN=1 - bench: start a dosimeter run at power-on, as a long press would (the programmer
 #                      can then test a run with nobody at the button)
 #   make flash CONT=1 - bench test of the measurement's current: runs its phases at power-on and stays
@@ -49,6 +52,9 @@ endif
 ifeq ($(CONT),1)
 EXTRA_CFLAGS += -DCONT_TEST
 endif
+ifeq ($(FEAT),1)
+EXTRA_CFLAGS += -DDSP_FEAT
+endif
 ifeq ($(RUN),1)
 EXTRA_CFLAGS += -DDOSE_AUTOSTART
 endif
@@ -57,7 +63,7 @@ EXTRA_CFLAGS += -DDBFOB_DEBUG_PRINTF
 endif
 
 # Rebuild when the options change: a stamp file named after them. No `make clean` needed.
-FLAGS_STAMP := .flags-printf_$(PRINTF)-cpha_$(CPHA)-dose_$(DOSE_PERIOD)-demo_$(DEMO)-ultra_$(ULTRA)-cont_$(CONT)-run_$(RUN)
+FLAGS_STAMP := .flags-printf_$(PRINTF)-cpha_$(CPHA)-dose_$(DOSE_PERIOD)-demo_$(DEMO)-ultra_$(ULTRA)-cont_$(CONT)-run_$(RUN)-feat_$(FEAT)
 EXTRA_ELF_DEPENDENCIES := $(FLAGS_STAMP) ../src/dsp.c ../src/dsp.h ../src/cic_tables.h ../src/filters.h ../src/hunter.c
 ifneq ($(PRINT),)
 $(error PRINT=$(PRINT): the option is spelled PRINTF)

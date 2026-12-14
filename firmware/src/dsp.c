@@ -127,6 +127,21 @@ static inline void sample(dsp_t *d, uint32_t cic)
 	add_sq(&d->e_z, z);
 #endif
 	if (ax > d->pcm_peak) d->pcm_peak = ax;
+	if (ax >= DSP_CLIP) d->clip_n++;
+#ifdef DSP_FEAT
+	{
+		int32_t dx = x - d->f_prev;
+		d->f_prev = x;
+		add_sq(&d->f_d, dx);
+		add_sq(&d->f_x, x);
+		add_sq(&d->f_a, y);
+		if (ax >= DSP_CLIP) d->f_clip++;
+		if (++d->f_n == DSP_FEAT_N) {
+			dsp_frame(d->f_a, d->f_d, d->f_x, d->f_clip);
+			d->f_a = d->f_d = d->f_x = 0; d->f_n = d->f_clip = 0;
+		}
+	}
+#endif
 	int32_t a = y < 0 ? -y : y;
 	if (a > d->peak) d->peak = a;
 	// Exact squares up to ~-12 dBFS (see add_sq): squaring |y| >> 2 everywhere put the quiet-room

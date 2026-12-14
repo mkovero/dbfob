@@ -6,6 +6,8 @@
 // Full scale: an all-ones PDM stream decimates to +DSP_FS (and all-zeros to -DSP_FS). 2^18, the
 // CIC's top 19 bits: the quiet-room signal is only a few LSB, so the low bits matter.
 #define DSP_FS (1L << 18)
+// A sample straight after the CIC at or above this counts as clipped (dsp_t.clip_n)
+#define DSP_CLIP ((DSP_FS * 9) / 10)
 
 typedef struct {
 	// CIC order 4: integrators run at the bit rate (8 bits per call of the byte step), or with
@@ -25,6 +27,13 @@ typedef struct {
 	uint64_t energy;              // sum of y^2
 	int32_t peak;                 // largest |y| seen while accumulating
 	int32_t pcm_peak;             // largest |x| straight after the CIC (before weighting)
+	uint32_t clip_n;              // samples with |x| >= DSP_CLIP
+#ifdef DSP_FEAT
+	// Feature frames (make FEAT=1): every DSP_FEAT_N samples, dsp_frame() gets the frame's sums
+	uint64_t f_a, f_d, f_x;       // A-weighted y^2, (x - x_prev)^2, x^2
+	int32_t f_prev;
+	uint32_t f_n, f_clip;
+#endif
 #ifdef DSP_DIAG
 	// Diagnostic build (make DIAG=1): where the quiet-room floor lives. Set r128 after
 	// dsp_reset for a 3 MHz PDM clock (R = 128, same output rate).
@@ -42,6 +51,10 @@ typedef struct {
 void dsp_reset(dsp_t *d, uint32_t skip_samples);
 // Feed PDM bytes, MSB first in time. Any length; state carries across calls.
 void dsp_feed(dsp_t *d, const uint8_t *buf, uint32_t len);
+#ifdef DSP_FEAT
+#define DSP_FEAT_N 64             // samples per feature frame: 2.7 ms
+void dsp_frame(uint64_t a, uint64_t d, uint64_t x, uint32_t clip);   // the application's
+#endif
 // A-weighted level relative to a full-scale sine (amplitude DSP_FS), in dB Q8: a full-scale
 // 1 kHz sine reads 0. Returns INT32_MIN if nothing was accumulated.
 int32_t dsp_level_dbfs_q8(const dsp_t *d);
