@@ -10,16 +10,16 @@ dbfob is an open-hardware sound level indicator sized for a keyring. It exists b
 
 ## Status
 
-**Rev B (B1): an AAA stick with an NFC tag. Board 1 runs the spot check, the dosimeter and the ultrasound hunter, uncalibrated; a phone tap opens the night on [fob.mui.fi](https://fob.mui.fi/). The SLA case is being printed.**
+**Rev B (B1): an AAA stick with an NFC tag. Board 1 runs the spot check, the dosimeter and the ultrasound hunter, uncalibrated; a phone tap opens the night on [fob.mui.fi](https://fob.mui.fi/). The printed case works, and a fob in it rides on a keyring from an AAA cell.**
 
 | Part | State |
 |---|---|
-| [Board B1](hardware/b1/README.md) | 5 assembled boards from JLCPCB, arrived 2026-11-26: 10.5 × 78.5 mm, one AAA cell on the back, a boost converter, a CH32L103, a Knowles SPH0655 mic and an NT3H2111 NFC tag. Board 1 passes bring-up ([log](hardware/b1/README.md#bring-up)): starts from 0.57 V, Standby 19 µA at 1.5 V, the button and a phone tap wake it, and phones read the tag (with a 22–27 pF antenna trim). Open: the cell contacts (bench supply so far), supply ripple, boards 2–5. |
-| [Firmware](firmware/README.md#rev-b-b1-port) | Spot check, continuous dosimeter with its log in the NFC tag, ultrasound hunter. The dosimeter draws 7.6 mA, about 61 mAh per 8 h night. Tested on board 1: a 5.7 h run, the button during a run, the 8 h auto-off, the low-battery end. |
-| [Case](hardware/b1/case/README.md) | A round stick in three parts (front, back, cell door). The FDM print came out poorly; the real build is SLA, printing now. |
+| [Board B1](hardware/b1/README.md) | 5 assembled boards from JLCPCB, arrived 2026-11-26: 10.5 × 78.5 mm, one AAA cell on the back, a boost converter, a CH32L103, a Knowles SPH0655 mic and an NT3H2111 NFC tag. Board 1 passes bring-up ([log](hardware/b1/README.md#bring-up)): starts from 0.57 V, Standby 19 µA at 1.5 V, the button and a phone tap wake it, and phones read the tag (with a 22–27 pF antenna trim). Open: supply ripple, boards 2–5. |
+| [Firmware](firmware/README.md#rev-b-b1-port) | Spot check, continuous dosimeter with its log in the NFC tag, ultrasound hunter. The dosimeter draws 7.6 mA, about 61 mAh per 8 h night. Tested: a 5.7 h run on the bench, the button during a run, the low-battery end, and the 8 h auto-off on a keyring fob. Key rattle on a keyring is the open problem. |
+| [Case](hardware/b1/case/README.md) | A round stick in three parts (front, back, cell door), printed in FDM without supports. Works, with the fob carried on a keyring. |
 | [Phone page](docs/index.html) | No app: the run travels in the tag's address, drawn by a static page. Shows the dose with and without plugs, the level over the night, the cell voltage and the fob's temperature every 10 minutes, and a fresh spot check full screen. |
 
-Next steps: the SLA case, then in it a full night read from the tag, the cell contacts and the antenna with the cell in place. Then calibrate at 85–105 dBA against a reference meter. See [Next](#next).
+Next steps: a filter against key rattle, then calibration against a reference meter. See [Next](#next).
 
 ## How it works
 
@@ -102,13 +102,9 @@ No display, no app, no radio beyond a passive NFC tag that a phone reads. Full p
 
 Background and trade-offs: [docs/rev-b.md](docs/rev-b.md) (why the stick, checked facts, experiments), [docs/mic-mcu-options.md](docs/mic-mcu-options.md) (part comparison).
 
-### Accuracy
+### Accuracy and calibration
 
-Cheap MEMS parts are ±3 dB sensitivity; better ones are ±1 dB and factory-calibrated. Either is fine for four colour bands. The real uncertainty in this device is placement (held out vs. cupped in a hand vs. in a pocket) and earplug fit, not the microphone. Design effort goes into making "not trustworthy" visible, not into the last dB.
-
-### Calibration
-
-A 94 dB pistonphone won't couple to a MEMS port. Calibrate by substitution instead: place the fob next to a measurement mic in a room with pink noise at a few levels, note the offset, store it in flash. Also characterise the offset when hand-held vs. on a table, since that is how people will actually use it.
+Cheap MEMS parts are ±3 dB sensitivity; better ones are ±1 dB and factory-calibrated. Either is fine for four colour bands. The real uncertainty in this device is placement (held out vs. cupped in a hand vs. in a pocket) and earplug fit, not the microphone. Design effort goes into making "not trustworthy" visible, not into the last dB. B1 is not calibrated yet: a 94 dB pistonphone won't couple to a MEMS port, so the plan is substitution, next to a measurement mic with pink noise at a few levels (see [Next](#next)).
 
 ## Rev A
 
@@ -137,15 +133,14 @@ hardware/, hardware/case/, firmware/   rev A: KiCad project, case, CH32V003 firm
 
 ## Next
 
-- [x] B1 designed, built and brought up on board 1 ([log](hardware/b1/README.md#bring-up)); antenna trimmed on five boards, read by a Galaxy S22 and the newest iPhone.
-- [x] Firmware ported to the CH32L103: spot check, dosimeter with its log in the NFC tag, ultrasound hunter (22–62 kHz).
-- [x] Continuous dosimeter at 7.6 mA; cell voltage and temperature in the log; button, auto-off and low-battery end tested.
-- [ ] Print the case in SLA and fit board 1.
-- [ ] In the case: a full night read from the tag, the cell contacts with a real AAA, the antenna with the cell in place, the hunter again.
+- [x] B1 designed, built and brought up ([log](hardware/b1/README.md#bring-up)); antenna trimmed on five boards, read by a Galaxy S22 and the newest iPhone.
+- [x] Firmware: spot check, continuous dosimeter with its log in the NFC tag, ultrasound hunter (22–62 kHz).
+- [x] Dosimeter at 7.6 mA; cell voltage and temperature in the log; button during a run, 8 h auto-off and the low-battery end confirmed.
+- [x] Case printed (FDM); a fob in it runs from an AAA on a keyring.
+- [ ] Key rattle: keys hitting the case read as loud sound. Record keys and music, then filter the rattle out ([firmware/README.md](firmware/README.md)).
 - [ ] Check the fob's temperature reading against a thermometer; see how cold nights affect the cell.
 - [ ] Supply ripple at the mic; bring up boards 2–5.
-- [ ] Calibrate against a reference meter at 85–105 dBA, in the case: the level offset and the hand-held offset.
-- [ ] A calibration procedure anyone can repeat with a known-good meter.
+- [ ] Calibration: against a reference meter at 85–105 dBA, in the case and hand-held, written up so anyone can repeat it with a known-good meter.
 - [ ] Occlusion (pocket) detection for the dosimeter.
 - [ ] Get a batch into a venue and see if people use them.
 
