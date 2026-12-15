@@ -693,8 +693,8 @@ static void spot_check(void)
 //   https://fob.mui.fi/#C<period><end><spot: level, two digits of when><one character per sample>
 // so a tap opens a page that draws the night (docs/index.html), with no app, and with the cell
 // dead. What follows the '#' never leaves the phone. The characters are base64url digits:
-//   C         format (B: the same, its spot always taken as old; A: without the spot, written
-//             before 2026-12-12)
+//   F         format (since 2026-12-15; E and older: the spot has no temperature digit, see below;
+//             B: as C, its spot always taken as old; A: without the spot, before 2026-12-12)
 //   period    in units of 10 s
 //   end       A running, B stopped, C auto-off, D low battery (not written yet on B1), E no run:
 //             the tag holds only a spot check
@@ -702,6 +702,8 @@ static void spot_check(void)
 //             number of samples the run had when it was taken (0..2046, 2047 = not during this
 //             run), plus 2048 once it is SPOT_FRESH_MS old. '...' = none yet. The page shows a
 //             fresh one first, large. The fob stays awake that long after a spot check to mark it.
+//             Format F: then a fourth digit, the MCU's temperature at the spot check (0 = none,
+//             else n - 30 C), which the page shows small under the level.
 //   samples   0 = invalid, 1..62 = 37 + n dBA (1 = 38 or less), 63 = 100 dBA or more, or overload
 //             Format D (since 2026-12-13): after every TAG_LEN_EVERY samples two more digits, for
 //             those 10 periods: the cell under load (0 = none, else 700 + 20 n mV, 720..1960) and
@@ -720,14 +722,16 @@ static void spot_check(void)
 #define TAG_URL           "fob.mui.fi/#"                  // after "https://"
 #define TAG_HDR           (12 + sizeof TAG_URL - 1)        // message bytes before the 'A'
 #define TAG_SPOT          (TAG_HDR + 3)                     // message offset of the spot check
-#define TAG_FIRST         (TAG_HDR + 6)                     // message offset of the first sample
-// The capability container declares 872 bytes: the message, with its 19 fixed bytes and its
-// terminator, has to fit.
-#define TAG_MAX_SAMPLES   (872 - 19 - (sizeof TAG_URL - 1))
+#define TAG_SPOT_N        4                                 // its digits: level, when (2), temperature
+#define TAG_HEAD_N        (3 + TAG_SPOT_N)                  // digits before the first sample
+#define TAG_FIRST         (TAG_HDR + TAG_HEAD_N)            // message offset of the first sample
+// The capability container declares 872 bytes: the message, with its 12 + TAG_HEAD_N fixed bytes
+// and its terminator, has to fit.
+#define TAG_MAX_SAMPLES   (872 - 13 - TAG_HEAD_N - (sizeof TAG_URL - 1))
 #define TAG_LEN_EVERY     10
 // The three-byte length form is only valid from 255 up, so a shorter run is padded to this many
 // samples with '.', which the page takes as "not written".
-#define TAG_MIN_SAMPLES   (255 - 14 - (sizeof TAG_URL - 1))
+#define TAG_MIN_SAMPLES   (255 - 8 - TAG_HEAD_N - (sizeof TAG_URL - 1))
 #define END_RUNNING       0
 #define END_STOPPED       1
 #define END_AUTO_OFF      2
@@ -740,7 +744,7 @@ static void spot_check(void)
 #error "the tag's address gives the period in units of 10 s, in one digit"
 #endif
 static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-static uint8_t tag_spot[3] = { '.', '.', '.' };           // what tag_head writes as the spot check
+static uint8_t tag_spot[TAG_SPOT_N] = { '.', '.', '.', '.' };   // what tag_head writes as the spot check
 // a base64url digit's value (the fob only writes valid ones)
 #define ABC_VAL(c) ((c) >= 'a' ? (c) - 'a' + 26 : (c) >= 'A' ? (c) - 'A' : (c) >= '0' ? (c) - '0' + 52 : (c) == '-' ? 62 : 63)
 
@@ -841,7 +845,7 @@ static int tag_format(void)
 static uint8_t tag_head(uint32_t at, uint32_t samples, int end)
 {
 	if (samples < TAG_MIN_SAMPLES) samples = TAG_MIN_SAMPLES;
-	uint32_t payload = 1 + sizeof TAG_URL - 1 + 6 + samples, rec = 7 + payload;
+	uint32_t payload = 1 + sizeof TAG_URL - 1 + TAG_HEAD_N + samples, rec = 7 + payload;
 	switch (at) {
 	case 0: return 0x03;
 	case 1: return 0xFF;
@@ -856,7 +860,7 @@ static uint8_t tag_head(uint32_t at, uint32_t samples, int end)
 	case 11: return 0x04;
 	}
 	if (at < TAG_HDR) return TAG_URL[at - 12];
-	if (at == TAG_HDR) return 'E';
+	if (at == TAG_HDR) return 'F';
 	if (at == TAG_HDR + 1) return b64[DOSE_PERIOD_S / 10];
 	if (at == TAG_HDR + 2) return b64[end];
 	return tag_spot[at - TAG_SPOT];
@@ -889,8 +893,8 @@ static int tag_close(uint32_t samples, int end)
 	       tag_put(2, b, 2);                                  // the outer length last: the message is whole by then
 }
 
-// Tag powered: the format letter of the run it holds ('E' this one, 'D' without the raw level,
-// 'C' without the cell and the temperature, 'B' as C with no fresh
+// Tag powered: the format letter of the run it holds ('F' this one, 'E' without the spot's
+// temperature, 'D' without the raw level, 'C' without the cell and the temperature, 'B' as C with no fresh
 // spot, 'A' without the spot), 0 if none. Its spot goes into tag_spot.
 static int tag_holds(void)
 {
@@ -898,10 +902,10 @@ static int tag_holds(void)
 	if (!tag_read(1, b1) || !tag_read(2, b2)) return 0;
 	if (b1[0] != 0x03 || b1[1] != 0xFF || b1[4] != 0xC1) return 0;
 	uint8_t f = b2[TAG_HDR - 16];
-	if (f == 'B' || f == 'C' || f == 'D' || f == 'E') for (int i = 0; i < 3; i++) tag_spot[i] = b2[TAG_SPOT - 16 + i];
-	return f == 'A' || f == 'B' || f == 'C' || f == 'D' || f == 'E' ? f : 0;
+	if (f == 'F') for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = b2[TAG_SPOT - 16 + i];
+	return f >= 'A' && f <= 'F' ? f : 0;
 }
-_Static_assert(TAG_HDR >= 16 && TAG_SPOT + 2 < 32, "the format and the spot are in block 2");
+_Static_assert(TAG_HDR >= 16 && TAG_SPOT + TAG_SPOT_N - 1 < 32, "the format and the spot are in block 2");
 
 // Tag powered: an empty message with `end` and tag_spot; the rest zeroed
 static int tag_empty(int end)
@@ -920,7 +924,7 @@ static int dose_log_start(void)                           // an empty run in the
 {
 	tag_power(1);
 	int held = tag_holds();
-	if (held != 'B' && held != 'C' && held != 'D' && held != 'E') tag_spot[0] = tag_spot[1] = tag_spot[2] = '.';
+	if (held != 'F') for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = '.';   // an older layout: its spot is dropped
 	else if (tag_spot[0] != '.') tag_spot[1] = tag_spot[2] = b64[63];     // taken before this run, old
 	int ok = tag_empty(END_RUNNING);
 	tag_power(0);
@@ -931,16 +935,17 @@ static int dose_log_start(void)                           // an empty run in the
 // make flash DEMO=1: at power-on, put a finished example night into the tag, for showing the
 // phone side without a night's wait. The next dosimeter run overwrites it.
 #include "demo_run.h"
-static void tag_demo(void)                                // the demo run is in format C
+static void tag_demo(void)                                // the demo run is in format C: a 3-digit spot
 {
 	uint8_t blk[16];
-	uint32_t n = sizeof demo_run - 1;
-	_Static_assert(sizeof demo_run - 1 >= TAG_MIN_SAMPLES && sizeof demo_run - 1 <= TAG_MAX_SAMPLES, "demo run length");
+	uint32_t n = sizeof demo_run - 1, first = TAG_HDR + 6, fill = n - (TAG_HEAD_N - 6);   // tag_head's lengths, for C's head
+	_Static_assert(sizeof demo_run - 1 - (TAG_HEAD_N - 6) >= TAG_MIN_SAMPLES && sizeof demo_run - 1 <= TAG_MAX_SAMPLES, "demo run length");
 	tag_power(1);
 	int ok = tag_format();
 	for (uint32_t at = 0; at < (TAG_END_BLOCK - 1) * 16 && ok; at++) {
-		blk[at % 16] = at == TAG_HDR ? 'C' : at == TAG_HDR + 1 ? DEMO_PERIOD : at < TAG_FIRST ? tag_head(at, n, DEMO_END) :
-		               at < TAG_FIRST + n ? (uint8_t)demo_run[at - TAG_FIRST] : at == TAG_FIRST + n ? 0xFE : 0;
+		blk[at % 16] = at == TAG_HDR ? 'C' : at == TAG_HDR + 1 ? DEMO_PERIOD : at < TAG_HDR + 3 ? tag_head(at, fill, DEMO_END) :
+		               at < first ? '.' :
+		               at < first + n ? (uint8_t)demo_run[at - first] : at == first + n ? 0xFE : 0;
 		if (at % 16 == 15) ok &= tag_write(1 + at / 16, blk);
 	}
 	tag_power(0);
@@ -1378,22 +1383,23 @@ static void dose_log_end(int end)
 }
 
 // The spot check into the tag, next to the run, marked fresh; nap() marks it old SPOT_FRESH_MS
-// later. A tag that holds no message gets one with no run; a run in format A is left alone (its
-// log matters more) until the next run. B is the same layout as C: it becomes C.
+// later. A tag that holds no message gets one with no run; a run in an older format (A-E, whose
+// spot has another layout) is left alone (its log matters more) until the next run.
 static uint32_t spot_fresh_ms;                            // counting down while the spot is fresh
 static void spot_log(const reading_t *r)
 {
 	uint32_t when = dose.state == DOSE_ON && dose.logged ? dose_logged_samples() : SPOT_NOT_IN_RUN;
-	uint8_t spot[3] = { tag_level(r), b64[when >> 6 & 63], b64[when & 63] }, c;
+	int32_t t10 = temp_c10(), tv = 0;                        // the temperature digit: 0 = none, else n - 30 C
+	if (t10 != INT32_MIN) { tv = (t10 + (t10 < 0 ? -5 : 5)) / 10 + 30; tv = tv < 1 ? 1 : tv > 63 ? 63 : tv; }
+	uint8_t spot[TAG_SPOT_N] = { tag_level(r), b64[when >> 6 & 63], b64[when & 63], b64[tv] };
 	tag_power(1);
-	int held = tag_holds(), ok = 1;
-	c = held == 'D' || held == 'E' ? held : 'C';
-	for (int i = 0; i < 3; i++) tag_spot[i] = spot[i];
-	if (held == 'B' || held == 'C' || held == 'D' || held == 'E') ok = tag_put(TAG_HDR, &c, 1) & tag_put(TAG_SPOT, spot, 3);
+	int held = tag_holds(), ok = 1, old = held && held != 'F';
+	for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = spot[i];
+	if (held == 'F') ok = tag_put(TAG_SPOT, spot, TAG_SPOT_N);
 	else if (!held) ok = tag_empty(END_NONE);
 	tag_power(0);
-	spot_fresh_ms = held != 'A' && ok ? SPOT_FRESH_MS : 0;
-	printf("tag: spot %c%c%c %s\n", spot[0], spot[1], spot[2], held == 'A' ? "not written (an old run is in the tag)" : ok ? "written" : "write failed");
+	spot_fresh_ms = !old && ok ? SPOT_FRESH_MS : 0;
+	printf("tag: spot %c%c%c%c %s\n", spot[0], spot[1], spot[2], spot[3], old ? "not written (an older run is in the tag)" : ok ? "written" : "write failed");
 }
 
 // The spot in the tag is no longer fresh: set its SPOT_OLD bit. Also at power-on, in case a
@@ -1403,7 +1409,7 @@ static void spot_age(void)
 	spot_fresh_ms = 0;
 	tag_power(1);
 	int held = tag_holds();
-	if ((held == 'C' || held == 'D' || held == 'E') && tag_spot[0] != '.' && !(ABC_VAL(tag_spot[1]) & SPOT_OLD >> 6)) {
+	if (held == 'F' && tag_spot[0] != '.' && !(ABC_VAL(tag_spot[1]) & SPOT_OLD >> 6)) {
 		uint8_t hi = b64[ABC_VAL(tag_spot[1]) | SPOT_OLD >> 6];
 		if (!tag_put(TAG_SPOT + 1, &hi, 1)) printf("tag: marking the spot old failed\n");
 	}

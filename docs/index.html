@@ -44,6 +44,7 @@
   .now .green { color: #2fbf45; } .now .yellow { color: #f2cc00; } .now .orange { color: #ff8a1a; } .now .red { color: #ff3b2f; }
   .now .num { font-size: min(64vw, 46svh); letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
   .now .unit { font-size: min(14vw, 10svh); margin-top: 2svh; }
+  .now .temp { font-size: min(7vw, 5svh); margin-top: 3svh; color: #6a6a6a; font-weight: 600; }
   .running { font-weight: 650; margin: 0 0 6px; }
   .running::before { content: ""; display: inline-block; width: .6em; height: .6em; border-radius: 50%;
                      background: var(--ok); margin-right: .45em; vertical-align: .05em; }
@@ -80,14 +81,15 @@
 //       Format D also means the fob measured continuously: each sample is its whole period.
 //       Format E: as D, with a third digit after every 10: the level of those 10 before the
 //       fob's key-rattle filter, coded as a sample (keys knocking on the case taken out).
+//       Format F: as E, with a fourth spot digit: the fob's temperature then (0 = none, else n - 30 C).
 const ABC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const PLUG_DB = 12, CRIT = 85, DAY_S = 8 * 3600;
 const ENDS = ['still running when read', 'stopped by hand', 'stopped by itself', 'stopped: cell low', 'no run yet'];
 const BANDS = [[83, 'green'], [90, 'yellow'], [96, 'orange'], [Infinity, 'red']];
 
 function decode(frag) {
-  const f = frag[0], head = f === 'A' ? 3 : 6;
-  if (frag.length < head || !'ABCDE'.includes(f)) return null;
+  const f = frag[0], head = f === 'A' ? 3 : f === 'F' ? 7 : 6;
+  if (frag.length < head || !'ABCDEF'.includes(f)) return null;
   const p = ABC.indexOf(frag[1]), e = ABC.indexOf(frag[2]);
   if (p < 1 || e < 0) return null;
   let spot = null;
@@ -95,26 +97,28 @@ function decode(frag) {
     const [v, hi, lo] = [...frag.slice(3, 6)].map(c => ABC.indexOf(c));
     if (v >= 0 && hi >= 0 && lo >= 0) {
       const at = (hi * 64 + lo) & 2047;
-      spot = { level: v === 0 ? null : 37 + v, at: at === 2047 ? null : at, fresh: 'CDE'.includes(f) && hi < 32 };
+      const t = f === 'F' ? ABC.indexOf(frag[6]) : 0;
+      spot = { level: v === 0 ? null : 37 + v, at: at === 2047 ? null : at, fresh: 'CDEF'.includes(f) && hi < 32,
+               temp: t > 0 ? t - 30 : null };
     }
   }
   // extras: { at: samples before, cell V, temp C, raw: the level before the rattle filter (E) }
-  const levels = [], extras = [], body = frag.slice(head), g = f === 'E' ? 13 : 12;
+  const levels = [], extras = [], body = frag.slice(head), g = 'EF'.includes(f) ? 13 : 12;
   for (let i = 0; i < body.length; i++) {
     const v = ABC.indexOf(body[i]);
     if (v < 0) break;
-    if ('DE'.includes(f) && i % g >= 10) {
+    if ('DEF'.includes(f) && i % g >= 10) {
       if (i % g === g - 1) {
         const c = ABC.indexOf(body[i - g + 11]), t = ABC.indexOf(body[i - g + 12]);
         extras.push({ at: levels.length, cell: c ? (700 + 20 * c) / 1000 : null, temp: t ? t - 30 : null,
-                      raw: f === 'E' ? (v ? 37 + v : null) : undefined });
+                      raw: 'EF'.includes(f) ? (v ? 37 + v : null) : undefined });
       }
       continue;
     }
     levels.push(v === 0 ? null : 37 + v);
   }
   return { period: p * 10, end: ENDS[e] || 'ended', running: e === 0, none: e === 4, spot, levels, extras,
-           continuous: 'DE'.includes(f) };
+           continuous: 'DEF'.includes(f) };
 }
 
 function stats(run) {
@@ -242,10 +246,12 @@ function show() {
     const len = String(lv(sp.level)).length;
     if (len > 2) now.lastChild.style.fontSize = `min(${Math.floor(140 / len)}vw, 46svh)`;   // 100+ fits the width
     line('unit ' + band(sp.level), 'dB(A)');
+    if (sp.temp !== null) line('temp', sp.temp + ' °C');
     document.querySelector('main').before(now);
   } else if (sp) {
     oldSpot = Object.assign(document.createElement('p'), { className: 'spot', textContent: sp.level === null
-      ? 'Last spot check: no valid reading' : `Last spot check ${lv(sp.level)} dB(A)` });
+      ? 'Last spot check: no valid reading' : `Last spot check ${lv(sp.level)} dB(A)` +
+        (sp.temp != null ? `, ${sp.temp} °C` : '') });
   }
   const done = () => { if (oldSpot) out.append(oldSpot); };
   if (run.none) { document.getElementById('sub').textContent = 'No dosimeter run yet: a long press starts one.'; done(); return; }
