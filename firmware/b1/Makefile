@@ -15,6 +15,8 @@
 #   make CPHA=1  - sample the mic's data on the clock's falling edge instead (bring-up comparison)
 #   make RATTLE=0 - without the key-rattle filter in the dosimeter (../src/rattle.c, on by default)
 #   make DOSE_PERIOD=10 - dosimeter period of 10 s instead of 60 (bench)
+#   make MARK=1 - a single click during a run marks a step of a test: one green blink, and that
+#                 period is logged as invalid, a separator in the tag (and the click's noise is out)
 #   make flash FEAT=1 PRINTF=debug && make monitor | tee keys.log
 #                - a double click streams 30 s of feature frames (level, high band, clipping per
 #                  2.7 ms) instead of the spot check, for ../tools/feat.py: tuning a key-rattle filter
@@ -44,6 +46,9 @@ EXTRA_CFLAGS += -DMIC_CPHA=1
 endif
 ifneq ($(DOSE_PERIOD),)
 EXTRA_CFLAGS += -DDOSE_PERIOD_S=$(DOSE_PERIOD)
+endif
+ifeq ($(MARK),1)
+EXTRA_CFLAGS += -DDOSE_MARK
 endif
 ifeq ($(DEMO),1)
 EXTRA_CFLAGS += -DDEMO_RUN
@@ -86,7 +91,7 @@ EXTRA_CFLAGS += -DDBFOB_DEBUG_PRINTF
 endif
 
 # Rebuild when the options change: a stamp file named after them. No `make clean` needed.
-FLAGS_STAMP := .flags-printf_$(PRINTF)-cpha_$(CPHA)-dose_$(DOSE_PERIOD)-demo_$(DEMO)-ultra_$(ULTRA)-cont_$(CONT)-run_$(RUN)-feat_$(FEAT)-pcm_$(PCM)_$(PCM_BYTES)_$(PCM_BAUD)-rattle_$(RATTLE)
+FLAGS_STAMP := .flags-printf_$(PRINTF)-cpha_$(CPHA)-dose_$(DOSE_PERIOD)-demo_$(DEMO)-ultra_$(ULTRA)-cont_$(CONT)-run_$(RUN)-feat_$(FEAT)-pcm_$(PCM)_$(PCM_BYTES)_$(PCM_BAUD)-rattle_$(RATTLE)-mark_$(MARK)
 EXTRA_ELF_DEPENDENCIES := $(FLAGS_STAMP) ../src/dsp.c ../src/dsp.h ../src/cic_tables.h ../src/filters.h ../src/hunter.c ../src/rattle.c ../src/rattle.h ../src/rattle_coef.h
 ifneq ($(PRINT),)
 $(error PRINT=$(PRINT): the option is spelled PRINTF)

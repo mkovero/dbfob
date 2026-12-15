@@ -1461,6 +1461,9 @@ static void dose_capture(int on)
 #ifdef DSP_RATTLE
 static uint32_t rattle_ticks;                              // spent in rattle_poll this period
 #endif
+#ifdef DOSE_MARK
+static int dose_mark;                                      // make MARK=1: this period is a test's step mark
+#endif
 
 // The period is over: its level into the log and the dose. Called with the capture running.
 static void dose_period(void)
@@ -1488,6 +1491,9 @@ static void dose_period(void)
 	// mic clips for a few ms; with any clip counting, one knock marked the whole minute as 100+.
 	r.overload = per.n && per.clip_n >= per.n / DOSE_CLIP_SHARE;
 	r.invalid = !per.n || per.overruns || per.vdd_min < VDD_MIN_MV || (per.cell_min < CELL_MIN_MV && per.cell_min >= CELL_ABSENT_MV);
+#ifdef DOSE_MARK
+	if (dose_mark) { r.invalid = 1; dose_mark = 0; printf("dose_mark\n"); }
+#endif
 	int weak = per.cell_max && per.cell_max < CELL_LOCKOUT_MV && per.cell_max >= CELL_ABSENT_MV;
 	printf("dose_period");
 	print_q8("dBA", r.dba);
@@ -1910,6 +1916,11 @@ int main(void)
 		case EV_DOUBLE: spot_check(); break;
 #endif
 		case EV_TRIPLE: if (dose.state != DOSE_OFF) dose_show(); break;
+#ifdef DOSE_MARK
+		case EV_SINGLE:
+			if (dose.state == DOSE_ON) { dose_mark = 1; led_set(LED_G, DUTY_MIN * 4); Delay_Ms(150); led_set(LED_NONE, 0); }
+			break;
+#endif
 		case EV_HUNT: if (spot_fresh_ms) spot_age(); hunter(); break;
 		case EV_LONG:
 			if (dose.state == DOSE_ON) {
