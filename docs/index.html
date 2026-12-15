@@ -78,6 +78,8 @@
 //       Format D: after every 10 samples two more digits for those 10: the cell under load
 //       (0 = none, else 700 + 20 n mV) and the fob's temperature (0 = none, else n - 30 C).
 //       Format D also means the fob measured continuously: each sample is its whole period.
+//       Format E: as D, with a third digit after every 10: the level of those 10 before the
+//       fob's key-rattle filter, coded as a sample (keys knocking on the case taken out).
 const ABC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const PLUG_DB = 12, CRIT = 85, DAY_S = 8 * 3600;
 const ENDS = ['still running when read', 'stopped by hand', 'stopped by itself', 'stopped: cell low', 'no run yet'];
@@ -85,7 +87,7 @@ const BANDS = [[83, 'green'], [90, 'yellow'], [96, 'orange'], [Infinity, 'red']]
 
 function decode(frag) {
   const f = frag[0], head = f === 'A' ? 3 : 6;
-  if (frag.length < head || !'ABCD'.includes(f)) return null;
+  if (frag.length < head || !'ABCDE'.includes(f)) return null;
   const p = ABC.indexOf(frag[1]), e = ABC.indexOf(frag[2]);
   if (p < 1 || e < 0) return null;
   let spot = null;
@@ -93,22 +95,26 @@ function decode(frag) {
     const [v, hi, lo] = [...frag.slice(3, 6)].map(c => ABC.indexOf(c));
     if (v >= 0 && hi >= 0 && lo >= 0) {
       const at = (hi * 64 + lo) & 2047;
-      spot = { level: v === 0 ? null : 37 + v, at: at === 2047 ? null : at, fresh: (f === 'C' || f === 'D') && hi < 32 };
+      spot = { level: v === 0 ? null : 37 + v, at: at === 2047 ? null : at, fresh: 'CDE'.includes(f) && hi < 32 };
     }
   }
-  const levels = [], extras = [], body = frag.slice(head);   // extras: { at: samples before, cell V, temp C }
+  // extras: { at: samples before, cell V, temp C, raw: the level before the rattle filter (E) }
+  const levels = [], extras = [], body = frag.slice(head), g = f === 'E' ? 13 : 12;
   for (let i = 0; i < body.length; i++) {
     const v = ABC.indexOf(body[i]);
     if (v < 0) break;
-    if (f === 'D' && i % 12 >= 10) {
-      if (i % 12 === 11) extras.push({ at: levels.length, cell: ABC.indexOf(body[i - 1]) ? (700 + 20 * ABC.indexOf(body[i - 1])) / 1000 : null,
-                                       temp: v ? v - 30 : null });
+    if ('DE'.includes(f) && i % g >= 10) {
+      if (i % g === g - 1) {
+        const c = ABC.indexOf(body[i - g + 11]), t = ABC.indexOf(body[i - g + 12]);
+        extras.push({ at: levels.length, cell: c ? (700 + 20 * c) / 1000 : null, temp: t ? t - 30 : null,
+                      raw: f === 'E' ? (v ? 37 + v : null) : undefined });
+      }
       continue;
     }
     levels.push(v === 0 ? null : 37 + v);
   }
   return { period: p * 10, end: ENDS[e] || 'ended', running: e === 0, none: e === 4, spot, levels, extras,
-           continuous: f === 'D' };
+           continuous: 'DE'.includes(f) };
 }
 
 function stats(run) {
@@ -283,6 +289,19 @@ function show() {
     c2.innerHTML = '<i style="border-color:var(--cell)"></i>battery (V)' +
       '<i style="border-color:var(--temp)"></i>temperature (°C), over 10 min';
     f2.append(c2);
+  }
+  const raws = run.extras.filter(e => e.raw != null);
+  if (raws.length) {
+    // the 10-sample groups' levels with and without the filter, over the groups that have both
+    let sr = 0, sf = 0;
+    for (const e of raws) {
+      const lv = run.levels.slice(Math.max(0, e.at - 10), e.at).filter(l => l !== null);
+      if (!lv.length) continue;
+      sr += 10 ** (e.raw / 10);
+      sf += lv.reduce((a, l) => a + 10 ** (l / 10), 0) / lv.length;
+    }
+    if (sf) add('p', 'note', `Keys knocking on the fob taken out: ${(10 * Math.log10(sr / sf)).toFixed(1)} dB ` +
+      `(${(10 * Math.log10(sr / raws.length)).toFixed(0)} dB(A) average before the filter).`);
   }
   done();
   add('p', 'note', (run.continuous ? `The fob measured all the time; each point is the average over ${run.period} s. `
