@@ -160,7 +160,7 @@ Work down this list in order and record the numbers in `hardware/README.md`.
 
 [`b1/`](b1) is this firmware for the rev B stick ([hardware/b1](../hardware/b1/README.md)): a CH32L103F8U6 with an SPH0655LM4H-1 mic, on one AAA through a boost converter. The DSP in `src/` is shared unchanged, with the same 1.5 MHz mic clock and 23.4 kS/s.
 
-**Status: step 1 runs on board 1 (2026-11-29).** First reading, quiet room, uncalibrated: `dBA=46.1 dBFS=-84.8 n=71069 pcm_peak=411 cell_min=1434 vdd_min=2993 light_us=12 duty=999 cpu=43% overruns=0`. So the capture, the DSP and the button work; the DSP takes 43 % of 24 MHz; VDD dips 27 mV during a reading. The floor is in the range of rev A's (about 48 dBA). A clap read 87.5 dBA and showed yellow steady with green blinking, as it should. `light_us=12`, the same covered and under a torch, says rev A's light sensor does not work here (see below). In so far: the spot check (double click, progress bar, two verdicts, ambient-light dimming), the low-cell lockout, Standby. Not yet: the dosimeter, its log, the tag, calibration in flash, the diagnostics build.
+**Status (2026-12-15): spot check, continuous dosimeter (format D tag log, 8 h auto-off, low-battery end) and hunter all work on board 1 and on the owner's keyring fob. Open: key rattle (see [Not done yet](#not-done-yet)).** Bring-up, 2026-11-29: First reading, quiet room, uncalibrated: `dBA=46.1 dBFS=-84.8 n=71069 pcm_peak=411 cell_min=1434 vdd_min=2993 light_us=12 duty=999 cpu=43% overruns=0`. So the capture, the DSP and the button work; the DSP takes 43 % of 24 MHz; VDD dips 27 mV during a reading. The floor is in the range of rev A's (about 48 dBA). A clap read 87.5 dBA and showed yellow steady with green blinking, as it should. `light_us=12`, the same covered and under a torch, says rev A's light sensor does not work here (see below). In so far: the spot check (double click, progress bar, two verdicts, ambient-light dimming), the low-cell lockout, Standby. Not yet: the dosimeter, its log, the tag, calibration in flash, the diagnostics build.
 
 ```sh
 cd firmware/b1
@@ -232,8 +232,9 @@ To check on the first run (all marked `BRINGUP` in `b1/dbfob_b1.c`): which clock
 
 ## Not done yet
 
+- **Key rattle filter (B1).** The overload-by-share rule (820d1a5) and the `FEAT=1` capture are written but not run on a board. Next bench: check `drop=` in the `feat end` line, record keys alone, loud music, and music with keys on the keyring, tune `tools/feat.py`, then port the filter into `dose_listen()`. The owner's keychain fob still runs the old any-clip rule until then.
+- Die temperature against a thermometer (one-point factory calibration, read 27–28 °C on a bench at room temperature).
 - Storing calibration constants in flash, instead of setting them at compile time.
-- Dosimeter: occlusion (pocket) detection. The mode itself works on board 1 over short tests.
 - Pocket (occlusion) detection.
 - A clip heuristic beyond the PCM-peak flag, which is not validated as a safeguard.
 - Logarithmic brightness mapping.
