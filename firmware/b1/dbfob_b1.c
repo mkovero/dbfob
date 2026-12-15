@@ -1363,7 +1363,7 @@ static void dose_log_sample(const reading_t *r, const uint8_t extra[TAG_EXTRA])
 	uint8_t c = tag_level(r);
 	tag_power(1);
 	int ok = tag_put(TAG_FIRST + d, &c, 1), grp = (d + 1) % TAG_GROUP == TAG_LEN_EVERY;
-	if (ok && grp) ok &= tag_put(TAG_FIRST + d + 1, extra, TAG_EXTRA) & tag_close(d + 2 + TAG_EXTRA, END_RUNNING);
+	if (ok && grp) ok &= tag_put(TAG_FIRST + d + 1, extra, TAG_EXTRA) & tag_close(d + 1 + TAG_EXTRA, END_RUNNING);
 	tag_power(0);
 	if (ok) dose.logged += grp ? 1 + TAG_EXTRA : 1;
 	else printf("tag: write failed at digit %lu\n", (unsigned long)d);
