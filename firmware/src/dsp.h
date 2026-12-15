@@ -56,8 +56,8 @@ void dsp_feed(dsp_t *d, const uint8_t *buf, uint32_t len);
 void dsp_frame(uint64_t a, uint64_t d, uint64_t x, uint32_t clip);   // the application's
 #endif
 #ifdef DSP_PCM
-// Raw audio (make PCM=1): every sample after the settling skip, straight after the CIC (centred,
-// before weighting, +-DSP_FS), from the DMA ISR. The application's.
+// Audio out (make PCM=1): every sample after the settling skip, after the A-weighting's four
+// high-pass sections (before its correction biquad), +-DSP_FS, from the DMA ISR. The application's.
 void dsp_pcm(int32_t x);
 #endif
 // A-weighted level relative to a full-scale sine (amplitude DSP_FS), in dB Q8: a full-scale

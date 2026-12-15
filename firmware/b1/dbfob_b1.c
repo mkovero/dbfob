@@ -29,6 +29,9 @@
 #include <stdio.h>
 #include "dsp.h"
 #include "hunter.h"
+#ifdef DSP_RATTLE
+#include "rattle.h"
+#endif
 
 // ---- measurement -----------------------------------------------------------------------------
 #define FS_OUT_HZ_X2      46875          // 2 x 23,437.5 S/s
@@ -571,10 +574,11 @@ static void feat_capture(void)
 #ifdef DSP_PCM
 // make PCM=1: raw audio over USART1 TX (PA9, J1 pad 6) for designing a key-rattle filter on a
 // computer (../tools/pcm.py), recorded through the fob itself, so the case's coupling is in it.
-// At power-on and on each double click it streams the DSP's x (straight after the CIC, centred,
-// before A-weighting, +-DSP_FS = 2^18 full scale) by DMA, 8N1 at PCM_BAUD, until the button is
+// At power-on and on each double click it streams the DSP's x after the A-weighting's four
+// first-order high-pass sections (20.6, 20.6, 107.7, 737.9 Hz; before its correction biquad), at
+// +-DSP_FS = 2^18 full scale, by DMA, 8N1 at PCM_BAUD, until the button is
 // pressed. Packets of PCM_N samples (2.7 ms): A5 5A, a sequence byte (counts dropped packets too),
-// the packet's clipped-sample count, then the samples, PCM_BYTES each, little-endian (3: all
+// the packet's count of streamed samples over DSP_CLIP, then the samples, PCM_BYTES each, little-endian (3: all
 // 19 bits and sign; 2: x / 8, saturated). 3 bytes at 23,437.5 S/s is 71.8 KB/s, 48 % of
 // 1.5 Mbaud. Status lines go to the debug wires (the Makefile forces PRINTF=debug). 24 MHz.
 #ifndef PCM_BAUD
@@ -1435,6 +1439,9 @@ static void dose_capture(int on)
 	if (on) {
 		clk_half(1);
 		dsp_reset((dsp_t *)&dsp, SETTLE_MS * FS_OUT_HZ_X2 / 2000);   // filters settle after every (re)start
+#ifdef DSP_RATTLE
+		rattle_reset();
+#endif
 		overruns = 0; isr_cycles = 0;
 		capturing = 1;
 		mic_start();
@@ -1445,12 +1452,22 @@ static void dose_capture(int on)
 	}
 }
 
+#ifdef DSP_RATTLE
+static uint32_t rattle_ticks;                              // spent in rattle_poll this period
+#endif
+
 // The period is over: its level into the log and the dose. Called with the capture running.
 static void dose_period(void)
 {
 	NVIC_DisableIRQ(DMA1_Channel2_IRQn);
 	per_take();
 	NVIC_EnableIRQ(DMA1_Channel2_IRQn);
+#ifdef DSP_RATTLE
+	// Key rattle: take the energy the filter judged to be keys on the case off the period. It
+	// lags the capture by a few frames, so an event at the boundary can land in the next period.
+	uint64_t raw_energy = per.energy, rm = rattle_take();
+	per.energy -= rm < per.energy ? rm : per.energy;
+#endif
 	dsp_t m;
 	uint8_t *z = (uint8_t *)&m;
 	for (uint32_t k = 0; k < sizeof m; k++) z[k] = 0;
@@ -1469,6 +1486,21 @@ static void dose_period(void)
 	printf(" n=%lu clip_n=%lu pcm_peak=%ld overruns=%lu cell=%lu..%lu vdd_min=%lu%s\n", (unsigned long)per.n, (unsigned long)per.clip_n, (long)per.pcm_peak,
 	       (unsigned long)per.overruns, (unsigned long)per.cell_min, (unsigned long)per.cell_max,
 	       (unsigned long)per.vdd_min, r.invalid ? " INVALID" : "");
+#ifdef DSP_RATTLE
+	{
+		m.energy = raw_energy;
+		int32_t raw = dsp_level_dbfs_q8(&m);
+		printf("rattle");
+		print_q8("raw_dBA", raw == INT32_MIN ? INT32_MIN : raw + CAL_DB_Q8);
+		// SysTick runs at HCLK, 12 MHz while measuring
+		printf(" events=%lu rattle=%lu lost=%lu cpu=%lu.%lu%%\n", (unsigned long)rattle.events,
+		       (unsigned long)rattle.rattles, (unsigned long)rattle.lost,
+		       (unsigned long)(rattle_ticks / (DOSE_PERIOD_S * (FUNCONF_SYSTEM_CORE_CLOCK / 2 / 100))),
+		       (unsigned long)(rattle_ticks / (DOSE_PERIOD_S * (FUNCONF_SYSTEM_CORE_CLOCK / 2 / 1000)) % 10));
+		rattle.events = rattle.rattles = rattle.lost = 0;
+		rattle_ticks = 0;
+	}
+#endif
 	per_clear();
 	uint8_t extra[2] = { 'A', 'A' };                         // 0 = none
 	uint32_t cell = per.g_cell_n ? per.g_cell / per.g_cell_n : 0;
@@ -1496,7 +1528,13 @@ static void dose_listen(void)
 	dose_capture(1);
 	for (uint32_t k = 0; dose.state == DOSE_ON && !pressed(); k++) {
 		uint32_t w0 = ticks();
-		while (ticks() - w0 < 50 * tpm && !pressed()) __WFI();   // the DMA interrupt comes every 0.17 ms
+		while (ticks() - w0 < 50 * tpm && !pressed()) {
+			__WFI();                                              // the DMA interrupt comes every 0.17 ms
+#ifdef DSP_RATTLE
+			uint32_t t0 = ticks();
+			if (rattle_poll()) rattle_ticks += ticks() - t0;
+#endif
+		}
 		if (k % 20 == 0) {                                        // the supply, once a second
 			supply_t v = supply_mv();
 			if (v.cell > per.cell_max) per.cell_max = v.cell;

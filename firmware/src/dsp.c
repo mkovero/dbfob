@@ -7,6 +7,9 @@
 #pragma GCC optimize("O2")
 #include "dsp.h"
 #include "filters.h"
+#ifdef DSP_RATTLE
+#include "rattle.h"
+#endif
 
 // Closed form of four integrators stepped over 8 input bits x0..x7 (x0 first):
 //   i4 += 8 i3 + 36 i2 + 120 i1 + W4[b]
@@ -149,7 +152,13 @@ static inline void sample(dsp_t *d, uint32_t cic)
 	if (a > d->peak) d->peak = a;
 	// Exact squares up to ~-12 dBFS (see add_sq): squaring |y| >> 2 everywhere put the quiet-room
 	// floor at about -92 dBFS.
+#ifdef DSP_RATTLE
+	uint64_t e0 = d->energy;
 	add_sq(&d->energy, y);
+	rattle_isr(x, d->energy - e0);       // x as PCM=1 streams it: after the high-pass sections
+#else
+	add_sq(&d->energy, y);
+#endif
 	d->n++;
 }
 

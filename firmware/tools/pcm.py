@@ -5,11 +5,13 @@
 
 capture.bin is the USART1 byte stream as received (1.5 Mbaud 8N1): packets of 64 samples,
 A5 5A, a sequence byte, the packet's clipped-sample count, then the samples little-endian,
---bytes each (3: the DSP's x as is, full scale +-2^18; 2: x / 8). A lost packet (sequence gap)
+--bytes each (3: the DSP's x as is, full scale +-2^18; 2: x / 8). x is taken after the
+A-weighting's four first-order high-pass sections (poles 20.6, 20.6, 107.7, 737.9 Hz, dsp.c), before
+its correction biquad: so not flat, bass and low mids already cut. A lost packet (sequence gap)
 becomes 64 zero samples, so the timing holds. The WAV is 32-bit float at 23,437.5 Hz written as
 23,438 (WAV wants an integer), 1.0 = the DSP's full scale (DSP_FS), so 0 dBFS = 131 dB SPL as
 the firmware's CAL_DB_Q8. Prints gaps, resyncs, clipped samples and a level per second
-(unweighted, dB SPL).
+(of x as streamed, so high-passed as above: dB(HP), not dB(Z)).
 """
 import argparse, math, struct, sys, wave
 
@@ -90,7 +92,7 @@ def main():
             ms = sum((v - m) ** 2 for v in seg) / step
             pk = max(abs(v) for v in seg)
             lvl = 10 * math.log10(ms * 2) + CAL_DB if ms > 0 else float('-inf')   # vs full-scale sine
-            print(f'{k / FS:7.1f} s  {lvl:6.1f} dB(Z)  peak {20 * math.log10(pk) if pk else -999:6.1f} dBFS')
+            print(f'{k / FS:7.1f} s  {lvl:6.1f} dB(HP) peak {20 * math.log10(pk) if pk else -999:6.1f} dBFS')
     if a.out:
         write_wav(a.out, x)
         print('wrote', a.out)

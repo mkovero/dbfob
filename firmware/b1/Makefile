@@ -13,11 +13,12 @@
 #                - raw mic bits at 4.5 MHz (core briefly at 72 MHz) and 3 MHz, at power-on and on each double click (instead of the
 #                  spot check), for ../tools/ultra_spectrum.py: is there anything above 20 kHz to see?
 #   make CPHA=1  - sample the mic's data on the clock's falling edge instead (bring-up comparison)
+#   make RATTLE=0 - without the key-rattle filter in the dosimeter (../src/rattle.c, on by default)
 #   make DOSE_PERIOD=10 - dosimeter period of 10 s instead of 60 (bench)
 #   make flash FEAT=1 PRINTF=debug && make monitor | tee keys.log
 #                - a double click streams 30 s of feature frames (level, high band, clipping per
 #                  2.7 ms) instead of the spot check, for ../tools/feat.py: tuning a key-rattle filter
-#   make flash PCM=1 - raw audio (the CIC output, 3 bytes a sample) over USART1 TX at 1.5 Mbaud by DMA,
+#   make flash PCM=1 - audio (the DSP's x after the A-weighting's high-pass sections, 3 bytes a sample) over USART1 TX at 1.5 Mbaud by DMA,
 #                  at power-on and on each double click, until a press, for ../tools/pcm.py: a
 #                  key-rattle filter designed on recordings through the fob. Implies PRINTF=debug.
 #                  PCM_BYTES=2 (x / 8), PCM_BAUD=n.
@@ -34,7 +35,7 @@ all : build
 TARGET := dbfob_b1
 TARGET_MCU := CH32L103
 TARGET_MCU_PACKAGE := CH32L103F8U6
-ADDITIONAL_C_FILES := ../src/dsp.c ../src/hunter.c
+ADDITIONAL_C_FILES := ../src/dsp.c ../src/hunter.c ../src/rattle.c
 EXTRA_CFLAGS := -I../src
 # The L103 has flash to spare: the two-stage CIC (2 KB of tables) cuts the DSP's cycles (../src/dsp.c)
 EXTRA_CFLAGS += -DDSP_CIC_2STAGE
@@ -69,6 +70,14 @@ endif
 ifneq ($(PCM_BAUD),)
 EXTRA_CFLAGS += -DPCM_BAUD=$(PCM_BAUD)
 endif
+# Key-rattle filter in the dosimeter (../src/rattle.c); RATTLE=0 leaves it out, and so does PCM=1
+# (both would not fit in RAM, and a recording does not need it)
+ifeq ($(PCM),1)
+RATTLE := 0
+endif
+ifneq ($(RATTLE),0)
+EXTRA_CFLAGS += -DDSP_RATTLE
+endif
 ifeq ($(RUN),1)
 EXTRA_CFLAGS += -DDOSE_AUTOSTART
 endif
@@ -77,8 +86,8 @@ EXTRA_CFLAGS += -DDBFOB_DEBUG_PRINTF
 endif
 
 # Rebuild when the options change: a stamp file named after them. No `make clean` needed.
-FLAGS_STAMP := .flags-printf_$(PRINTF)-cpha_$(CPHA)-dose_$(DOSE_PERIOD)-demo_$(DEMO)-ultra_$(ULTRA)-cont_$(CONT)-run_$(RUN)-feat_$(FEAT)-pcm_$(PCM)_$(PCM_BYTES)_$(PCM_BAUD)
-EXTRA_ELF_DEPENDENCIES := $(FLAGS_STAMP) ../src/dsp.c ../src/dsp.h ../src/cic_tables.h ../src/filters.h ../src/hunter.c
+FLAGS_STAMP := .flags-printf_$(PRINTF)-cpha_$(CPHA)-dose_$(DOSE_PERIOD)-demo_$(DEMO)-ultra_$(ULTRA)-cont_$(CONT)-run_$(RUN)-feat_$(FEAT)-pcm_$(PCM)_$(PCM_BYTES)_$(PCM_BAUD)-rattle_$(RATTLE)
+EXTRA_ELF_DEPENDENCIES := $(FLAGS_STAMP) ../src/dsp.c ../src/dsp.h ../src/cic_tables.h ../src/filters.h ../src/hunter.c ../src/rattle.c ../src/rattle.h ../src/rattle_coef.h
 ifneq ($(PRINT),)
 $(error PRINT=$(PRINT): the option is spelled PRINTF)
 endif

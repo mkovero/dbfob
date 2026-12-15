@@ -27,7 +27,7 @@ frame is both. Scores are LAeq over the half take (dB, 0 dBFS = 131 dB SPL as th
 """
 import argparse, glob, os, sys
 import numpy as np
-from scipy.signal import bilinear, butter, lfilter, sosfilt
+from scipy.signal import butter, lfilter, sosfilt
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pcm
@@ -41,14 +41,10 @@ REAL = ('music', 'claps', 'cutlery', 'glass', 'keysair')
 
 
 def a_weight(x):
-    # IEC 61672 A-weighting, analog prototype through the bilinear transform: off by a few dB near
-    # Nyquist (11.7 kHz), which matters little to a relative score
-    f1, f2, f3, f4 = 20.598997, 107.65265, 737.86223, 12194.217
-    num = [(2 * np.pi * f4) ** 2 * 10 ** (1.9997 / 20), 0, 0, 0, 0]
-    den = np.polymul([1, 4 * np.pi * f4, (2 * np.pi * f4) ** 2], [1, 4 * np.pi * f1, (2 * np.pi * f1) ** 2])
-    den = np.polymul(np.polymul(den, [1, 2 * np.pi * f3]), [1, 2 * np.pi * f2])
-    b, a = bilinear(num, den, FS)
-    return lfilter(b, a, x)
+    """The rest of the firmware's A-weighting. The PCM stream is the DSP's x after the A-weighting's
+    four first-order high-pass sections (dsp.c), so only its correction biquad is left
+    (filters.h, Q12): the A-weighted energy then matches the firmware's."""
+    return lfilter(np.array([6454, 5486, 387]) / 4096, [1, 5344 / 4096, 1576 / 4096], x)
 
 
 def load(path):
