@@ -746,7 +746,8 @@ static void spot_check(void)
 static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 static uint8_t tag_spot[TAG_SPOT_N] = { '.', '.', '.', '.' };   // what tag_head writes as the spot check
 // a base64url digit's value (the fob only writes valid ones)
-#define ABC_VAL(c) ((c) >= 'a' ? (c) - 'a' + 26 : (c) >= 'A' ? (c) - 'A' : (c) >= '0' ? (c) - '0' + 52 : (c) == '-' ? 62 : 63)
+// '_' (0x5f) sorts between 'Z' and 'a', so it is tested first
+#define ABC_VAL(c) ((c) == '_' ? 63 : (c) == '-' ? 62 : (c) >= 'a' ? (c) - 'a' + 26 : (c) >= 'A' ? (c) - 'A' : (c) - '0' + 52)
 
 // I2C by hand on PB10 (SCL) / PB11 (SDA), open drain; the board's pull-ups go to the tag's supply.
 // As in firmware/b1-test, which formatted the tag.
