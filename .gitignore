@@ -34,3 +34,6 @@ firmware/b1/*.hex
 firmware/b1/*.lst
 firmware/b1/*.map
 firmware/b1/.flags-*
+
+# raw fob recordings (make PCM=1, tools/pcm_cap.py): large, kept locally
+recordings/
