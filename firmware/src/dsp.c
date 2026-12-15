@@ -119,6 +119,9 @@ static inline void sample(dsp_t *d, uint32_t cic)
 	int32_t y2 = lp_bq(d->lp[2], y, 211, 422, 211, -5174, 1922);
 #endif
 	if (d->skip) { d->skip--; return; }
+#ifdef DSP_PCM
+	dsp_pcm(x);
+#endif
 #ifdef DSP_DIAG
 	if (d->raw && d->raw_n < d->raw_max)
 		d->raw[d->raw_n++] = (int16_t)(z > 32767 ? 32767 : z < -32767 ? -32767 : z);

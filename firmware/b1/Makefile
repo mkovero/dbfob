@@ -17,6 +17,10 @@
 #   make flash FEAT=1 PRINTF=debug && make monitor | tee keys.log
 #                - a double click streams 30 s of feature frames (level, high band, clipping per
 #                  2.7 ms) instead of the spot check, for ../tools/feat.py: tuning a key-rattle filter
+#   make flash PCM=1 - raw audio (the CIC output, 3 bytes a sample) over USART1 TX at 1.5 Mbaud by DMA,
+#                  at power-on and on each double click, until a press, for ../tools/pcm.py: a
+#                  key-rattle filter designed on recordings through the fob. Implies PRINTF=debug.
+#                  PCM_BYTES=2 (x / 8), PCM_BAUD=n.
 #   make flash RUN=1 - bench: start a dosimeter run at power-on, as a long press would (the programmer
 #                      can then test a run with nobody at the button)
 #   make flash CONT=1 - bench test of the measurement's current: runs its phases at power-on and stays
@@ -55,6 +59,16 @@ endif
 ifeq ($(FEAT),1)
 EXTRA_CFLAGS += -DDSP_FEAT
 endif
+ifeq ($(PCM),1)
+EXTRA_CFLAGS += -DDSP_PCM
+PRINTF := debug
+endif
+ifneq ($(PCM_BYTES),)
+EXTRA_CFLAGS += -DPCM_BYTES=$(PCM_BYTES)
+endif
+ifneq ($(PCM_BAUD),)
+EXTRA_CFLAGS += -DPCM_BAUD=$(PCM_BAUD)
+endif
 ifeq ($(RUN),1)
 EXTRA_CFLAGS += -DDOSE_AUTOSTART
 endif
@@ -63,7 +77,7 @@ EXTRA_CFLAGS += -DDBFOB_DEBUG_PRINTF
 endif
 
 # Rebuild when the options change: a stamp file named after them. No `make clean` needed.
-FLAGS_STAMP := .flags-printf_$(PRINTF)-cpha_$(CPHA)-dose_$(DOSE_PERIOD)-demo_$(DEMO)-ultra_$(ULTRA)-cont_$(CONT)-run_$(RUN)-feat_$(FEAT)
+FLAGS_STAMP := .flags-printf_$(PRINTF)-cpha_$(CPHA)-dose_$(DOSE_PERIOD)-demo_$(DEMO)-ultra_$(ULTRA)-cont_$(CONT)-run_$(RUN)-feat_$(FEAT)-pcm_$(PCM)_$(PCM_BYTES)_$(PCM_BAUD)
 EXTRA_ELF_DEPENDENCIES := $(FLAGS_STAMP) ../src/dsp.c ../src/dsp.h ../src/cic_tables.h ../src/filters.h ../src/hunter.c
 ifneq ($(PRINT),)
 $(error PRINT=$(PRINT): the option is spelled PRINTF)

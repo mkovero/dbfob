@@ -568,6 +568,111 @@ static void feat_capture(void)
 }
 #endif
 
+#ifdef DSP_PCM
+// make PCM=1: raw audio over USART1 TX (PA9, J1 pad 6) for designing a key-rattle filter on a
+// computer (../tools/pcm.py), recorded through the fob itself, so the case's coupling is in it.
+// At power-on and on each double click it streams the DSP's x (straight after the CIC, centred,
+// before A-weighting, +-DSP_FS = 2^18 full scale) by DMA, 8N1 at PCM_BAUD, until the button is
+// pressed. Packets of PCM_N samples (2.7 ms): A5 5A, a sequence byte (counts dropped packets too),
+// the packet's clipped-sample count, then the samples, PCM_BYTES each, little-endian (3: all
+// 19 bits and sign; 2: x / 8, saturated). 3 bytes at 23,437.5 S/s is 71.8 KB/s, 48 % of
+// 1.5 Mbaud. Status lines go to the debug wires (the Makefile forces PRINTF=debug). 24 MHz.
+#ifndef PCM_BAUD
+#define PCM_BAUD  1500000          // the USART's limit at 24 MHz with 16x oversampling
+#endif
+#ifndef PCM_BYTES
+#define PCM_BYTES 3
+#endif
+#define PCM_N     64
+#define PCM_PKT   (4 + PCM_N * PCM_BYTES)
+#define PCM_RING  16
+#if FUNCONF_SYSTEM_CORE_CLOCK / PCM_BAUD < 16
+#error "PCM_BAUD: at most the core clock / 16"
+#endif
+static int pressed(void);
+static void wait_release(void);
+static uint8_t pcm_ring[PCM_RING][PCM_PKT];
+static volatile uint32_t pcm_w, pcm_r, pcm_drop;          // packets: the ISR fills, the DMA sends
+static uint32_t pcm_k, pcm_seq;
+static uint8_t *pcm_p;
+static int pcm_skip, pcm_busy;
+void dsp_pcm(int32_t x)
+{
+	if (!pcm_k) {
+		pcm_skip = pcm_w - pcm_r >= PCM_RING;                 // sender behind: drop this packet
+		if (pcm_skip) pcm_drop++;
+		else {
+			pcm_p = pcm_ring[pcm_w % PCM_RING];
+			pcm_p[0] = 0xA5; pcm_p[1] = 0x5A; pcm_p[2] = (uint8_t)pcm_seq; pcm_p[3] = 0;
+		}
+	}
+	if (!pcm_skip) {
+		uint8_t *q = pcm_p + 4 + pcm_k * PCM_BYTES;
+		int32_t ax = x < 0 ? -x : x;
+		if (ax >= DSP_CLIP && pcm_p[3] < 255) pcm_p[3]++;
+#if PCM_BYTES == 3
+		q[0] = (uint8_t)x; q[1] = (uint8_t)(x >> 8); q[2] = (uint8_t)(x >> 16);
+#else
+		int32_t v = x >> 3;
+		v = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+		q[0] = (uint8_t)v; q[1] = (uint8_t)(v >> 8);
+#endif
+	}
+	if (++pcm_k == PCM_N) { pcm_k = 0; pcm_seq++; if (!pcm_skip) pcm_w++; }
+}
+// Main loop: one packet at a time by DMA1 channel 4 (USART1_TX); its slot is freed when sent.
+static void pcm_send(void)
+{
+	if (pcm_busy) {
+		if (!(DMA1->INTFR & DMA1_FLAG_TC4)) return;
+		DMA1->INTFCR = DMA1_FLAG_TC4;
+		pcm_r++;
+		pcm_busy = 0;
+	}
+	if (pcm_r == pcm_w) return;
+	DMA1_Channel4->CFGR = 0;
+	DMA1_Channel4->PADDR = (uint32_t)&USART1->DATAR;
+	DMA1_Channel4->MADDR = (uint32_t)pcm_ring[pcm_r % PCM_RING];
+	DMA1_Channel4->CNTR = PCM_PKT;
+	DMA1_Channel4->CFGR = DMA_Priority_Low | DMA_MemoryDataSize_Byte | DMA_PeripheralDataSize_Byte |
+	                      DMA_MemoryInc_Enable | DMA_DIR_PeripheralDST | DMA_CFGR1_EN;
+	pcm_busy = 1;
+}
+static void pcm_capture(void)
+{
+	RCC->AHBPCENR |= RCC_AHBPeriph_DMA1;
+	RCC->APB2PCENR |= RCC_APB2Periph_USART1;
+	funPinMode(PA9, GPIO_CFGLR_OUT_50Mhz_AF_PP);
+	USART1->CTLR1 = 0;
+	USART1->BRR = (FUNCONF_SYSTEM_CORE_CLOCK + PCM_BAUD / 2) / PCM_BAUD;
+	USART1->CTLR2 = 0;
+	USART1->CTLR3 = USART_CTLR3_DMAT;
+	USART1->CTLR1 = USART_CTLR1_TE | USART_CTLR1_UE;
+	DMA1->INTFCR = DMA1_FLAG_TC4;
+
+	wait_release();
+	printf("pcm start cal_q8=%ld fs_x2=%d bytes=%d n=%d baud=%d\n", (long)CAL_DB_Q8, FS_OUT_HZ_X2,
+	       PCM_BYTES, PCM_N, PCM_BAUD);
+	pcm_w = pcm_r = pcm_drop = 0; pcm_k = pcm_seq = 0; pcm_busy = 0;
+	dsp_reset((dsp_t *)&dsp, SETTLE_MS * FS_OUT_HZ_X2 / 2000);
+	overruns = 0;
+	capturing = 1;
+	leds_bar(1, PWM_TOP / 50);
+	const uint32_t tpm = FUNCONF_SYSTEM_CORE_CLOCK / 1000;
+	uint32_t last = ticks(), ms = 0;                          // SysTick wraps in 179 s: count ms
+	mic_start();
+	while (!pressed()) {
+		pcm_send();
+		if (ticks() - last >= tpm) { last += tpm; ms++; }
+	}
+	mic_stop();
+	leds_bar(0, 0);
+	while (pcm_r != pcm_w || pcm_busy) pcm_send();
+	printf("pcm end ms=%lu packets=%lu drop=%lu overruns=%lu clip_n=%lu\n", (unsigned long)ms,
+	       (unsigned long)pcm_seq, (unsigned long)pcm_drop, (unsigned long)overruns, (unsigned long)dsp.clip_n);
+}
+#endif
+
 static void spot_check(void)
 {
 	uint32_t light = light_mv();
@@ -1711,6 +1816,10 @@ int main(void)
 		feat_capture();                                       // one at power-on as well
 		(void)spot_check;
 #endif
+#ifdef DSP_PCM
+		pcm_capture();                                        // one at power-on as well
+		(void)spot_check;
+#endif
 #ifdef DOSE_AUTOSTART
 		dose_start();                                         // make RUN=1: as a long press would
 #endif
@@ -1739,6 +1848,8 @@ int main(void)
 		case EV_DOUBLE: cont_test(); break;
 #elif defined DSP_FEAT
 		case EV_DOUBLE: feat_capture(); break;
+#elif defined DSP_PCM
+		case EV_DOUBLE: pcm_capture(); break;
 #else
 		case EV_DOUBLE: spot_check(); break;
 #endif

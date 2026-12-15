@@ -55,6 +55,11 @@ void dsp_feed(dsp_t *d, const uint8_t *buf, uint32_t len);
 #define DSP_FEAT_N 64             // samples per feature frame: 2.7 ms
 void dsp_frame(uint64_t a, uint64_t d, uint64_t x, uint32_t clip);   // the application's
 #endif
+#ifdef DSP_PCM
+// Raw audio (make PCM=1): every sample after the settling skip, straight after the CIC (centred,
+// before weighting, +-DSP_FS), from the DMA ISR. The application's.
+void dsp_pcm(int32_t x);
+#endif
 // A-weighted level relative to a full-scale sine (amplitude DSP_FS), in dB Q8: a full-scale
 // 1 kHz sine reads 0. Returns INT32_MIN if nothing was accumulated.
 int32_t dsp_level_dbfs_q8(const dsp_t *d);
