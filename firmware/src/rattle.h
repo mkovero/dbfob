@@ -30,7 +30,7 @@ typedef struct {
 	int32_t ev_ref_q8;            // the reference held during it
 	uint8_t in_ev, ev_rattle;
 	uint64_t removed;             // energy taken off since rattle_take()
-	uint32_t events, rattles, lost;   // counts, for the log line
+	uint32_t events, rattles, lost, late;   // late: events the ring had moved past, not judged   // counts, for the log line
 } rattle_t;
 
 extern rattle_t rattle;

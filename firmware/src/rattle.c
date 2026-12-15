@@ -101,9 +101,9 @@ uint32_t rattle_poll(void)
 	const uint32_t ahead = RATTLE_WIN / RATTLE_F - RATTLE_PRE;   // frames after f the window needs
 	for (;;) {
 		uint32_t nf = r->nf;
-		if (nf - r->f > RATTLE_RING / RATTLE_F - RATTLE_PRE - 1) {
-			// Fallen so far behind that the ring has moved on: skip ahead, those frames count as
-			// they are (never seen in the tests; counted in `lost`).
+		if (nf - r->f > RATTLE_FQ - 2) {
+			// Fallen so far behind that the frame energies have moved on (the period's own work
+			// holds the main loop up): skip ahead, those frames count as they are (`lost`).
 			r->lost += nf - ahead - r->f;
 			r->f = nf - ahead;
 			r->in_ev = 0;
@@ -130,7 +130,12 @@ uint32_t rattle_poll(void)
 			r->ev_start = f;
 			r->ev_left = RATTLE_MAX_EV;
 			r->ev_ref_q8 = r->ref_q8;
-			r->ev_rattle = (uint8_t)rattle_event(f);
+			// The window is frames f - PRE .. f + 6 of the samples; the ring holds the last 15 whole
+			// frames, and the interrupt goes on writing while the window is read: with a margin
+			// of 2. A judgement takes about 20 ms (7 frames) at 12 MHz, so events that come close
+			// together find the main loop behind; those too late are counted as real.
+			if (nf - f <= RATTLE_RING / RATTLE_F - RATTLE_PRE - 3) r->ev_rattle = (uint8_t)rattle_event(f);
+			else { r->ev_rattle = 0; r->late++; }
 			r->events++;
 			r->rattles += r->ev_rattle;
 			continue;                                         // the onset frame is the event's first

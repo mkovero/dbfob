@@ -1501,11 +1501,11 @@ static void dose_period(void)
 		printf("rattle");
 		print_q8("raw_dBA", raw == INT32_MIN ? INT32_MIN : raw + CAL_DB_Q8);
 		// SysTick runs at HCLK, 12 MHz while measuring
-		printf(" events=%lu rattle=%lu lost=%lu cpu=%lu.%lu%%\n", (unsigned long)rattle.events,
-		       (unsigned long)rattle.rattles, (unsigned long)rattle.lost,
+		printf(" events=%lu rattle=%lu late=%lu lost=%lu cpu=%lu.%lu%%\n", (unsigned long)rattle.events,
+		       (unsigned long)rattle.rattles, (unsigned long)rattle.late, (unsigned long)rattle.lost,
 		       (unsigned long)(rattle_ticks / (DOSE_PERIOD_S * (FUNCONF_SYSTEM_CORE_CLOCK / 2 / 100))),
 		       (unsigned long)(rattle_ticks / (DOSE_PERIOD_S * (FUNCONF_SYSTEM_CORE_CLOCK / 2 / 1000)) % 10));
-		rattle.events = rattle.rattles = rattle.lost = 0;
+		rattle.events = rattle.rattles = rattle.lost = rattle.late = 0;
 		rattle_ticks = 0;
 	}
 #endif
