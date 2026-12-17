@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include "dsp.h"
 #include "hunter.h"
+#include "tagmsg.h"
 #ifdef DSP_RATTLE
 #include "rattle.h"
 #endif
@@ -103,6 +104,20 @@ enum { LED_G, LED_Y, LED_O, LED_R, LED_NONE };
 static const uint8_t led_scale[4] = { 24, 255, 255, 255 };   // of 256
 // Least counts for a lit LED. Green at 1 of 1000 barely showed in the dark beside the others at 16.
 static const uint8_t led_floor[4] = { 4, 1, 1, 1 };
+
+// ---- settings -------------------------------------------------------------------------------
+// The compiled-in values above are the defaults. A phone can change them through the tag
+// (docs/nfc-config.md): they live in the tag's block TAG_CFG_BLOCK, outside the message, are read
+// at every wake (cfg_load) and written only from the write window (cfg_window).
+#define DOSE_MAX_H        (DOSE_MAX_S / 3600)
+_Static_assert(DOSE_MAX_S % 3600 == 0, "the auto-off setting is in whole hours");
+static tagcfg_t cfg = { .flags = TAGCFG_F_SET, .period10 = DOSE_PERIOD_S / 10, .max_h = DOSE_MAX_H, .trim = 0,
+                        .plug_db = PLUG_DB, .modes = 0 };
+static uint32_t period_s(void) { return cfg.period10 * 10UL; }
+static int32_t cal_q8(void) { return CAL_DB_Q8 + cfg.trim * 256 / 10; }
+// The meter's weighting: 0 A, 1 C (dsp_weight_c, taken by every dsp_reset). The settings cannot
+// change during a run, so a run keeps the one it started with.
+static int meter_weighting(void) { return cfg.modes & TAGCFG_M_C ? 1 : 0; }
 
 static volatile dsp_t dsp;
 static uint8_t pdm[128];                 // DMA ring: two halves of 64 bytes = 8 output samples each
@@ -485,7 +500,7 @@ static reading_t measure(const char *tag, uint32_t measure_ms, uint32_t bar_duty
 
 	r.ms = dsp_mean_square((dsp_t *)&dsp);
 	int32_t dbfs = dsp_level_dbfs_q8((dsp_t *)&dsp);
-	r.dba = dbfs == INT32_MIN ? INT32_MIN : dbfs + CAL_DB_Q8;
+	r.dba = dbfs == INT32_MIN ? INT32_MIN : dbfs + cal_q8();
 	r.overload = dsp.pcm_peak >= OVERLOAD_PCM;
 	r.invalid = (low.cell < CELL_MIN_MV && low.cell >= CELL_ABSENT_MV) || low.vdd < VDD_MIN_MV || !dsp.n || overruns;
 
@@ -555,7 +570,7 @@ static void feat_flush(int all)
 static void feat_capture(void)
 {
 	feat_fs_q8 = dsp_db10_q8((uint64_t)DSP_FEAT_N << 35);
-	printf("feat start cal_q8=%ld frame=%d fs_x2=%d s=%d\n", (long)CAL_DB_Q8, DSP_FEAT_N, FS_OUT_HZ_X2, FEAT_S);
+	printf("feat start cal_q8=%ld frame=%d fs_x2=%d s=%d\n", (long)cal_q8(), DSP_FEAT_N, FS_OUT_HZ_X2, FEAT_S);
 	feat_w = feat_r = feat_drop = 0;
 	dsp_reset((dsp_t *)&dsp, SETTLE_MS * FS_OUT_HZ_X2 / 2000);
 	overruns = 0;
@@ -655,7 +670,7 @@ static void pcm_capture(void)
 	DMA1->INTFCR = DMA1_FLAG_TC4;
 
 	wait_release();
-	printf("pcm start cal_q8=%ld fs_x2=%d bytes=%d n=%d baud=%d\n", (long)CAL_DB_Q8, FS_OUT_HZ_X2,
+	printf("pcm start cal_q8=%ld fs_x2=%d bytes=%d n=%d baud=%d\n", (long)cal_q8(), FS_OUT_HZ_X2,
 	       PCM_BYTES, PCM_N, PCM_BAUD);
 	pcm_w = pcm_r = pcm_drop = 0; pcm_k = pcm_seq = 0; pcm_busy = 0;
 	dsp_reset((dsp_t *)&dsp, SETTLE_MS * FS_OUT_HZ_X2 / 2000);
@@ -684,7 +699,7 @@ static void spot_check(void)
 	reading_t r = measure("dbfob", MEASURE_MS, duty, light);
 	Delay_Ms(BAR_GAP_MS);                                     // dark gap: the verdict reads as separate
 	if (r.invalid) show_invalid(duty);
-	else show_two(r.overload ? LED_R : band(r.dba), r.overload ? LED_R : band(r.dba - PLUG_DB * 256), duty);
+	else show_two(r.overload ? LED_R : band(r.dba), r.overload ? LED_R : band(r.dba - cfg.plug_db * 256), duty);
 	spot_log(&r);
 }
 
@@ -704,6 +719,9 @@ static void spot_check(void)
 //             fresh one first, large. The fob stays awake that long after a spot check to mark it.
 //             Format F: then a fourth digit, the MCU's temperature at the spot check (0 = none,
 //             else n - 30 C), which the page shows small under the level.
+//   G only    (since 2026-12-17, docs/nfc-config.md) after the spot: the meter's weighting (A = A,
+//             B = C), then the run's start in 4 digits, minutes since 2026-01-01 00:00 UTC, most
+//             significant first; '....' = the fob's clock was not set (or no run yet).
 //   samples   0 = invalid, 1..62 = 37 + n dBA (1 = 38 or less), 63 = 100 dBA or more, or overload
 //             Format D (since 2026-12-13): after every TAG_LEN_EVERY samples two more digits, for
 //             those 10 periods: the cell under load (0 = none, else 700 + 20 n mV, 720..1960) and
@@ -712,23 +730,35 @@ static void spot_check(void)
 //             key-rattle filter (../src/rattle.c), coded as a sample (their mean, over the valid
 //             ones; 63 if any overloaded). Without the filter (RATTLE=0) it is the level itself.
 // The message is one NDEF URI record in long form, so its two length fields sit at fixed places
-// in block 1. A sample rewrites one 16-byte block (4.5 ms in the EEPROM). The lengths are brought
-// up to date every TAG_LEN_EVERY samples and at the end, which keeps block 1 at about 75 writes a
-// night (the EEPROM is good for 500k); a tap during a run shows it up to the last update.
+// in block 1. A sample rewrites one 16-byte block (4.5 ms in the EEPROM), with the terminator
+// after it. Since 2026-12-17 the lengths follow every sample too (block 1: about 500 writes a
+// night at one a minute, against the EEPROM's 500k), so a tap during a run shows it up to the
+// last period, and the page can take its own clock as the time of the last sample.
+// The message stays in blocks 1..TAG_MSG_BLOCKS and leaves TAG_CFG_ROOM bytes of them free, so the
+// page can write it back with the settings record behind it (docs/nfc-config.md). Block
+// TAG_CFG_BLOCK holds the settings.
 // The tag is powered from PB14 only while it is read or written. On the bench the fob prints
 // the address at power-on (`tagurl` line; tools/tag_url.py decodes it).
 #define TAG_ADDR          0x55           // NT3H2111 factory I2C address
 #define TAG_END_BLOCK     0x38           // first block past the user memory used (0x38 holds the dynamic lock bytes)
+#define TAG_MSG_BLOCKS    (TAGMSG_MAX / 16)                 // the message's blocks, from block 1
+#define TAG_CFG_BLOCK     (1 + TAG_MSG_BLOCKS)              // the settings
+#define TAG_CFG_ROOM      (3 + sizeof TAGCFG_TYPE - 1 + TAGCFG_N)   // the page's settings record, short form
+_Static_assert(TAG_CFG_BLOCK == TAG_END_BLOCK - 1, "the settings take the last user block");
 #define TAG_URL           "fob.mui.fi/#"                  // after "https://"
 #define TAG_HDR           (12 + sizeof TAG_URL - 1)        // message bytes before the 'A'
 #define TAG_SPOT          (TAG_HDR + 3)                     // message offset of the spot check
 #define TAG_SPOT_N        4                                 // its digits: level, when (2), temperature
-#define TAG_HEAD_N        (3 + TAG_SPOT_N)                  // digits before the first sample
+#define TAG_WEIGHT        (TAG_SPOT + TAG_SPOT_N)           // message offset of the weighting digit
+#define TAG_START_N       4                                 // the run's start, minutes since 2026-01-01 UTC
+#define TAG_HEAD_N        (3 + TAG_SPOT_N + 1 + TAG_START_N)  // digits before the first sample
 #define TAG_FIRST         (TAG_HDR + TAG_HEAD_N)            // message offset of the first sample
-// The capability container declares 872 bytes: the message, with its 12 + TAG_HEAD_N fixed bytes
-// and its terminator, has to fit.
-#define TAG_MAX_SAMPLES   (872 - 13 - TAG_HEAD_N - (sizeof TAG_URL - 1))
+// The message, with its 12 + TAG_HEAD_N fixed bytes and its terminator, has to fit in TAGMSG_MAX
+// with TAG_CFG_ROOM to spare. Digits, counting the groups' extra ones (803 in format G).
+#define TAG_MAX_SAMPLES   (TAGMSG_MAX - TAG_CFG_ROOM - 13 - TAG_HEAD_N - (sizeof TAG_URL - 1))
 #define TAG_LEN_EVERY     10
+#define TAG_EXTRA         3                                  // after each group: the cell, the temperature, the raw level
+#define TAG_GROUP         (TAG_LEN_EVERY + TAG_EXTRA)
 // The three-byte length form is only valid from 255 up, so a shorter run is padded to this many
 // samples with '.', which the page takes as "not written".
 #define TAG_MIN_SAMPLES   (255 - 8 - TAG_HEAD_N - (sizeof TAG_URL - 1))
@@ -743,6 +773,8 @@ static void spot_check(void)
 #if DOSE_PERIOD_S % 10 || DOSE_PERIOD_S < 10 || DOSE_PERIOD_S > 630
 #error "the tag's address gives the period in units of 10 s, in one digit"
 #endif
+#define START_NONE        UINT32_MAX
+static uint32_t tag_start_min = START_NONE;               // the run's start for tag_head, if the clock is set
 static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 static uint8_t tag_spot[TAG_SPOT_N] = { '.', '.', '.', '.' };   // what tag_head writes as the spot check
 // a base64url digit's value (the fob only writes valid ones)
@@ -861,10 +893,13 @@ static uint8_t tag_head(uint32_t at, uint32_t samples, int end)
 	case 11: return 0x04;
 	}
 	if (at < TAG_HDR) return TAG_URL[at - 12];
-	if (at == TAG_HDR) return 'F';
-	if (at == TAG_HDR + 1) return b64[DOSE_PERIOD_S / 10];
+	if (at == TAG_HDR) return 'G';
+	if (at == TAG_HDR + 1) return b64[cfg.period10];
 	if (at == TAG_HDR + 2) return b64[end];
-	return tag_spot[at - TAG_SPOT];
+	if (at < TAG_WEIGHT) return tag_spot[at - TAG_SPOT];
+	if (at == TAG_WEIGHT) return b64[meter_weighting()];
+	if (tag_start_min == START_NONE) return '.';
+	return b64[tag_start_min >> 6 * (TAG_WEIGHT + TAG_START_N - at) & 63];
 }
 
 // Tag powered: change message bytes [at, at + n) to b, block by block. Each block is read back
@@ -894,8 +929,8 @@ static int tag_close(uint32_t samples, int end)
 	       tag_put(2, b, 2);                                  // the outer length last: the message is whole by then
 }
 
-// Tag powered: the format letter of the run it holds ('F' this one, 'E' without the spot's
-// temperature, 'D' without the raw level, 'C' without the cell and the temperature, 'B' as C with no fresh
+// Tag powered: the format letter of the run it holds ('G' this one, 'F' without the weighting and
+// the start, 'E' without the spot's temperature, 'D' without the raw level, 'C' without the cell and the temperature, 'B' as C with no fresh
 // spot, 'A' without the spot), 0 if none. Its spot goes into tag_spot.
 static int tag_holds(void)
 {
@@ -903,17 +938,20 @@ static int tag_holds(void)
 	if (!tag_read(1, b1) || !tag_read(2, b2)) return 0;
 	if (b1[0] != 0x03 || b1[1] != 0xFF || b1[4] != 0xC1) return 0;
 	uint8_t f = b2[TAG_HDR - 16];
-	if (f == 'F') for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = b2[TAG_SPOT - 16 + i];
-	return f >= 'A' && f <= 'F' ? f : 0;
+	if (f == 'F' || f == 'G') for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = b2[TAG_SPOT - 16 + i];
+	return f >= 'A' && f <= 'G' ? f : 0;
 }
 _Static_assert(TAG_HDR >= 16 && TAG_SPOT + TAG_SPOT_N - 1 < 32, "the format and the spot are in block 2");
 
-// Tag powered: an empty message with `end` and tag_spot; the rest zeroed
+// F and G have the spot in the same place, as four digits
+#define SPOT_KEEPS(f)     ((f) == 'F' || (f) == 'G')
+
+// Tag powered: an empty message with `end` and tag_spot; the rest of the message area zeroed
 static int tag_empty(int end)
 {
 	uint8_t blk[16];
 	int ok = tag_format();
-	for (uint32_t at = 0; at < (TAG_END_BLOCK - 1) * 16 && ok; at++) {
+	for (uint32_t at = 0; at < TAG_MSG_BLOCKS * 16 && ok; at++) {
 		blk[at % 16] = at < TAG_FIRST ? tag_head(at, 0, end) : at < TAG_FIRST + TAG_MIN_SAMPLES ? '.' :
 		               at == TAG_FIRST + TAG_MIN_SAMPLES ? 0xFE : 0;
 		if (at % 16 == 15) ok &= tag_write(1 + at / 16, blk);
@@ -925,7 +963,7 @@ static int dose_log_start(void)                           // an empty run in the
 {
 	tag_power(1);
 	int held = tag_holds();
-	if (held != 'F') for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = '.';   // an older layout: its spot is dropped
+	if (!SPOT_KEEPS(held)) for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = '.';   // an older layout: its spot is dropped
 	else if (tag_spot[0] != '.') tag_spot[1] = tag_spot[2] = b64[63];     // taken before this run, old
 	int ok = tag_empty(END_RUNNING);
 	tag_power(0);
@@ -943,7 +981,7 @@ static void tag_demo(void)                                // the demo run is in 
 	_Static_assert(sizeof demo_run - 1 - (TAG_HEAD_N - 6) >= TAG_MIN_SAMPLES && sizeof demo_run - 1 <= TAG_MAX_SAMPLES, "demo run length");
 	tag_power(1);
 	int ok = tag_format();
-	for (uint32_t at = 0; at < (TAG_END_BLOCK - 1) * 16 && ok; at++) {
+	for (uint32_t at = 0; at < TAG_MSG_BLOCKS * 16 && ok; at++) {
 		blk[at % 16] = at == TAG_HDR ? 'C' : at == TAG_HDR + 1 ? DEMO_PERIOD : at < TAG_HDR + 3 ? tag_head(at, fill, DEMO_END) :
 		               at < first ? '.' :
 		               at < first + n ? (uint8_t)demo_run[at - first] : at == first + n ? 0xFE : 0;
@@ -1139,7 +1177,7 @@ static void tag_demo_short(void)
 	uint32_t url = sizeof TAG_URL - 2;                        // without the '#'
 	tag_power(1);
 	int ok = tag_format();
-	for (uint32_t at = 0; at < (TAG_END_BLOCK - 1) * 16 && ok; at++) {
+	for (uint32_t at = 0; at < TAG_MSG_BLOCKS * 16 && ok; at++) {
 		blk[at % 16] = at == 0 ? 0x03 : at == 1 ? 5 + url : at == 2 ? 0xD1 : at == 3 ? 1 : at == 4 ? 1 + url :
 		               at == 5 ? 'U' : at == 6 ? 0x04 : at < 7 + url ? (uint8_t)TAG_URL[at - 7] : at == 7 + url ? 0xFE : 0;
 		if (at % 16 == 15) ok &= tag_write(1 + at / 16, blk);
@@ -1161,13 +1199,83 @@ static void tag_url_dump(void)                            // at power-on: the ta
 	else {
 		uint32_t end = 4 + ((uint32_t)blk[2] << 8 | blk[3]);      // message offset past the record
 		printf("tagurl https://");
-		for (uint32_t at = 12; at < end && at < (TAG_END_BLOCK - 1) * 16; at++) {
+		for (uint32_t at = 12; at < end && at < TAG_MSG_BLOCKS * 16; at++) {
 			if (at % 16 == 0 && !tag_read(1 + at / 16, blk)) { printf(" (read failed)"); break; }
 			printf("%c", blk[at % 16]);
 		}
 		printf("\n");
 	}
 	tag_power(0);
+}
+
+// ---- settings in the tag ---------------------------------------------------------------------
+// Block TAG_CFG_BLOCK: the settings record as the page writes it (tagmsg.h), flags TAGCFG_F_SET,
+// time 0, then zeros. Blank or invalid: the compiled-in defaults.
+static void cfg_apply(void)
+{
+	dsp_weight_c = meter_weighting();                         // taken by the next dsp_reset
+}
+
+static void cfg_load(void)                                    // at every wake
+{
+	uint8_t blk[16];
+	tagcfg_t c;
+	tag_power(1);
+	int ok = tag_read(TAG_CFG_BLOCK, blk);
+	tag_power(0);
+	if (ok && tagcfg_decode(blk, &c) && c.flags & TAGCFG_F_SET) cfg = c;
+	cfg_apply();
+}
+
+static int cfg_store(void)                                    // tag powered
+{
+	uint8_t blk[16] = { 0 };
+	tagcfg_t c = cfg;
+	c.flags = TAGCFG_F_SET; c.time = 0;
+	tagcfg_encode(&c, blk);
+	return tag_write(TAG_CFG_BLOCK, blk);
+}
+
+// The whole message area, for parsing what a phone wrote
+#define TAG_MIN_HASH      (255 - 8 - (sizeof TAG_URL - 1))  // the part after '#' that keeps the long length form valid
+static uint8_t cfg_msg[TAGMSG_MAX];
+
+static int tag_read_msg(void)                                 // tag powered
+{
+	for (int b = 0; b < TAG_MSG_BLOCKS; b++) if (!tag_read(1 + b, cfg_msg + 16 * b)) return 0;
+	return 1;
+}
+
+// Tag powered, cfg_msg parsed into t: the message rewritten in the fob's own layout, the part
+// after '#' kept byte for byte, anything else (the page's settings record) dropped. Blocks that are
+// already right cost no write. 0 if there is no address of ours to keep (nothing written).
+static int tag_own_layout(const tagmsg_t *t)
+{
+	uint32_t n = t->hash_at >= 0 ? tagmsg_canon(cfg_msg, TAGMSG_MAX, TAG_URL, t->hash_at, t->hash_n, TAG_MIN_HASH) : 0;
+	if (!n) return 0;
+	for (uint32_t at = n; at < TAGMSG_MAX; at++) cfg_msg[at] = 0;
+	if (!tag_put(0, cfg_msg, TAGMSG_MAX)) printf("tag: rewriting the message failed\n");
+	return 1;
+}
+
+// Tag powered: tag_holds(), but a message that is not in the fob's layout (the page's "Restore the
+// log" outside the write window, written by a phone in its own encoding) is first put back into it,
+// rather than taken for no log and overwritten by a spot check.
+static int tag_holds_tidy(void)
+{
+	int held = tag_holds();
+	if (held) return held;
+	tagmsg_t t;
+	if (!tag_read_msg() || !tagmsg_parse(cfg_msg, TAGMSG_MAX, TAG_URL, &t) || !tag_own_layout(&t)) return 0;
+	printf("tag: a phone's message put back into the fob's layout\n");
+	return tag_holds();
+}
+
+static void cfg_print(const char *what)
+{
+	printf("cfg %s period_s=%lu max_h=%u trim=%d plug_db=%u modes=%u (%s, hunter %s)\n", what, (unsigned long)period_s(),
+	       cfg.max_h, cfg.trim, cfg.plug_db, cfg.modes, cfg.modes & TAGCFG_M_C ? "C" : "A",
+	       cfg.modes & TAGCFG_M_HUNT_W ? "weighted" : "ultrasound");
 }
 
 // ---- dosimeter -------------------------------------------------------------------------------
@@ -1242,29 +1350,40 @@ static void rtc_cfg(int enter)
 	else { RTC->CTLRL &= ~RTC_CTLRL_CNF; SPIN(!(RTC->CTLRL & RTC_CTLRL_RTOFF)); }
 }
 
-static void rtc_prescale(uint32_t div)                    // counter = 0, counting LSI / div
+static void rtc_prescale(uint32_t div, uint32_t count)    // counting LSI / div, from count
 {
 	rtc_cfg(1);
 	RTC->PSCRH = (uint16_t)((div - 1) >> 16); RTC->PSCRL = (uint16_t)(div - 1);
-	RTC->CNTH = 0; RTC->CNTL = 0;
+	RTC->CNTH = (uint16_t)(count >> 16); RTC->CNTL = (uint16_t)count;
 	rtc_cfg(0);
 }
 
-// Start the RTC from the LSI and make it count seconds. The LSI is only loosely trimmed, so it
-// is measured first: 200 counts of LSI / 40 against the core clock. 0 if it does not run.
-static int rtc_start(void)
+// The fob's clock: once a phone has set it (cfg_window), the RTC counts seconds since
+// 2026-01-01 00:00 UTC and keeps running, in Standby too, until the cell comes out. A counter
+// below TAGCFG_TIME_MIN is a run's own count from 0 (the clock not set).
+static int clock_set(void) { return (RCC->BDCTLR & RCC_RTCEN) && rtc_cnt() >= TAGCFG_TIME_MIN; }
+
+// Start the RTC from the LSI and make it count seconds, from `count` (0 for a run without the
+// clock, the wall clock otherwise). The LSI is only loosely trimmed, so it is measured first: 200
+// counts of LSI / 40 against the core clock; the time that takes (about 0.25 s) is added to
+// count. 0 if the LSI does not run. Since 2026-12-17 without a backup-domain reset (it cleared the
+// backup registers, and the clock with them), unless the RTC runs from another source.
+static int rtc_start(uint32_t count)
 {
 	lsi_hz = 0;
 	bkp_open();
-	RCC->BDCTLR |= RCC_BDRST;                                 // also clears the backup registers
-	RCC->BDCTLR &= ~RCC_BDRST;
+	uint32_t t_start = ticks();
+	if ((RCC->BDCTLR & RCC_RTCSEL) != RCC_RTCSEL_LSI && (RCC->BDCTLR & RCC_RTCSEL)) {
+		RCC->BDCTLR |= RCC_BDRST;                             // the source is set once per reset
+		RCC->BDCTLR &= ~RCC_BDRST;
+	}
 	lsi_on();
 	// Source first, enable in a second write, as WCH's library does: written together, the
 	// enable bit did not take on board 1 (BDCTLR read back 0x200, and the RTC stood still).
 	RCC->BDCTLR = (RCC->BDCTLR & ~RCC_RTCSEL) | RCC_RTCSEL_LSI;
 	RCC->BDCTLR |= RCC_RTCEN;
 	rtc_sync();
-	rtc_prescale(40);
+	rtc_prescale(40, 0);
 	// Timed waits here, on the core clock: 200 counts take 0.2 s, longer than SPIN lasts (the first
 	// version gave up before the counter got there).
 	uint16_t c = RTC->CNTL, c0;
@@ -1280,43 +1399,57 @@ static int rtc_start(void)
 	uint16_t got = (uint16_t)(RTC->CNTL - c0);
 	if (got >= 200) lsi_hz = (uint32_t)((uint64_t)40 * got * FUNCONF_SYSTEM_CORE_CLOCK / cycles);
 	if (got < 200 || lsi_hz < 10000 || lsi_hz > 500000) {
+		RCC->BDCTLR &= ~RCC_RTCEN;                            // not a clock: clock_set() must not see it
 		printf("dose rtc: counts=%u cycles=%lu BDCTLR=%lx RSTSCKR=%lx CTLRL=%x\n", got, (unsigned long)cycles,
 		       (unsigned long)RCC->BDCTLR, (unsigned long)RCC->RSTSCKR, RTC->CTLRL);
 		return 0;
 	}
-	rtc_prescale(lsi_hz);
+	rtc_prescale(lsi_hz, count + (ticks() - t_start + FUNCONF_SYSTEM_CORE_CLOCK / 2) / FUNCONF_SYSTEM_CORE_CLOCK);
 	return 1;
 }
 
 static void rtc_stop(void)
 {
+	if (clock_set()) return;                                  // the clock runs on
 	RCC->BDCTLR &= ~RCC_RTCEN;
 	RCC->RSTSCKR &= ~RCC_LSION;                               // no LSI current when not dosing
 }
 
-// At every start: the state from the backup registers. With the dosimeter on, the LSI has to be
-// switched on again (a reset stops it) before the RTC answers.
+// At every start: the state from the backup registers. With the RTC on (a run, or the clock), the
+// LSI has to be switched on again (a reset stops it) before the RTC answers.
 static void dose_load(void)
 {
 	bkp_open();
+	if (RCC->BDCTLR & RCC_RTCEN) { lsi_on(); rtc_sync(); }
 	dose.state = BKP->DATAR1;
 	if (dose.state != DOSE_ON && dose.state != DOSE_DONE && dose.state != DOSE_SEEN) { dose.state = DOSE_OFF; return; }
 	dose.samples = BKP->DATAR2; dose.valid = BKP->DATAR3;
 	dose.sum_ms = (uint64_t)BKP->DATAR4 | (uint64_t)BKP->DATAR5 << 16 | (uint64_t)BKP->DATAR6 << 32 |
 	              (uint64_t)BKP->DATAR7 << 48;
 	dose.next = BKP->DATAR10;
-	if (dose.state == DOSE_ON) { dose.logged = BKP->DATAR8; lsi_on(); rtc_sync(); }
+	if (dose.state == DOSE_ON) dose.logged = BKP->DATAR8;
 	else dose.stopped_s = (uint32_t)BKP->DATAR8 | (uint32_t)BKP->DATAR9 << 16;
 }
 
-static uint32_t dose_elapsed_s(void) { return dose.state == DOSE_ON ? rtc_cnt() : dose.stopped_s; }
-static int dose_due(void) { return dose.state == DOSE_ON && rtc_cnt() >= (uint32_t)dose.next * DOSE_PERIOD_S; }
+// The run's start on the RTC: 0 without the clock, the wall clock's count with it. Kept in RAM
+// only: a run never passes through Standby (nap() measures instead), and a reset ends it.
+static uint32_t dose_t0;
+static uint32_t dose_elapsed_s(void) { return dose.state == DOSE_ON ? rtc_cnt() - dose_t0 : dose.stopped_s; }
+static int dose_due(void) { return dose.state == DOSE_ON && rtc_cnt() - dose_t0 >= (uint32_t)dose.next * period_s(); }
+// Auto-off: the hours set, but never past a full tag (TAG_MAX_SAMPLES digits, less one group's
+// extras: 615 samples, 1.7 h at 10 s or 10.25 h at 60 s)
+#define TAG_RUN_SAMPLES   ((TAG_MAX_SAMPLES - TAG_EXTRA) * TAG_LEN_EVERY / TAG_GROUP)
+static uint32_t dose_max_s(void)
+{
+	uint32_t h = cfg.max_h * 3600UL, full = TAG_RUN_SAMPLES * period_s();
+	return h < full ? h : full;
+}
 
 // Dose in dB relative to 100 %, Q8; INT32_MIN if there is nothing to show
 static int32_t dose_db_q8(void)
 {
 	if (!dose.valid) return INT32_MIN;
-	int32_t laeq = dsp_ms_dbfs_q8(dose.sum_ms / dose.valid) + CAL_DB_Q8;
+	int32_t laeq = dsp_ms_dbfs_q8(dose.sum_ms / dose.valid) + cal_q8();
 	uint32_t t = dose_elapsed_s();
 	return laeq - 85 * 256 + dsp_db10_q8(t ? t : 1) - dsp_db10_q8(8 * 3600);
 }
@@ -1325,7 +1458,7 @@ static void dose_print(const char *what)
 {
 	printf("dose %s elapsed_s=%lu samples=%u valid=%u next=%u", what, (unsigned long)dose_elapsed_s(), dose.samples,
 	       dose.valid, dose.next);
-	print_q8("LAeq", dose.valid ? dsp_ms_dbfs_q8(dose.sum_ms / dose.valid) + CAL_DB_Q8 : INT32_MIN);
+	print_q8("LAeq", dose.valid ? dsp_ms_dbfs_q8(dose.sum_ms / dose.valid) + cal_q8() : INT32_MIN);
 	print_q8("dose_dB", dose_db_q8());
 	printf("\n");
 }
@@ -1334,7 +1467,7 @@ static void dose_print(const char *what)
 // written by the callers that have the time for it (dose_log_end).
 static void dose_stop(int state)
 {
-	dose.stopped_s = rtc_cnt();
+	dose.stopped_s = rtc_cnt() - dose_t0;
 	dose.state = state;
 	dose_save();
 	rtc_stop();
@@ -1350,10 +1483,7 @@ static uint8_t tag_level(const reading_t *r)              // a reading as one ch
 	return b64[v];
 }
 
-// One sample into the tag. The lengths follow every TAG_LEN_EVERY samples.
-// dose.logged - 1 is the digits written: TAG_LEN_EVERY samples, then the cell and the temperature.
-#define TAG_EXTRA         3                                  // the cell, the temperature, the raw level
-#define TAG_GROUP         (TAG_LEN_EVERY + TAG_EXTRA)
+// dose.logged - 1 is the digits written: groups of TAG_LEN_EVERY samples, then TAG_EXTRA digits.
 static uint32_t dose_logged_samples(void)
 {
 	uint32_t d = dose.logged ? dose.logged - 1 : 0;
@@ -1361,15 +1491,25 @@ static uint32_t dose_logged_samples(void)
 }
 
 // One sample into the tag; after every TAG_LEN_EVERY of them also `extra` (the cell, the
-// temperature and the raw level digits) and the lengths.
+// temperature and the raw level digits). Then the terminator and the lengths: the sample's block
+// and block 1 are written, a second block only where the terminator moves into the next.
 static void dose_log_sample(const reading_t *r, const uint8_t extra[TAG_EXTRA])
 {
-	if (!dose.logged || dose.logged + TAG_EXTRA > TAG_MAX_SAMPLES) return;   // no log, or full (12 h at one a minute)
+	if (!dose.logged || dose.logged + TAG_EXTRA > TAG_MAX_SAMPLES) return;   // no log, or full
 	uint32_t d = dose.logged - 1;
-	uint8_t c = tag_level(r);
+	int grp = (d + 1) % TAG_GROUP == TAG_LEN_EVERY;
+	uint32_t n = d + 1 + (grp ? TAG_EXTRA : 0), k = 0;       // the digits after this one
+	uint8_t b[2 + TAG_EXTRA];
+	b[k++] = tag_level(r);
+	if (grp) for (int i = 0; i < TAG_EXTRA; i++) b[k++] = extra[i];
+	if (n >= TAG_MIN_SAMPLES) b[k++] = 0xFE;                 // below it the padding's terminator stays
 	tag_power(1);
-	int ok = tag_put(TAG_FIRST + d, &c, 1), grp = (d + 1) % TAG_GROUP == TAG_LEN_EVERY;
-	if (ok && grp) ok &= tag_put(TAG_FIRST + d + 1, extra, TAG_EXTRA) & tag_close(d + 1 + TAG_EXTRA, END_RUNNING);
+	int ok = tag_put(TAG_FIRST + d, b, k);
+	if (ok && n >= TAG_MIN_SAMPLES) {                         // both lengths, in one write of block 1
+		uint8_t l[8];
+		for (int i = 0; i < 8; i++) l[i] = tag_head(2 + i, n, END_RUNNING);
+		ok &= tag_put(2, l, 8);
+	}
 	tag_power(0);
 	if (ok) dose.logged += grp ? 1 + TAG_EXTRA : 1;
 	else printf("tag: write failed at digit %lu\n", (unsigned long)d);
@@ -1394,9 +1534,9 @@ static void spot_log(const reading_t *r)
 	if (t10 != INT32_MIN) { tv = (t10 + (t10 < 0 ? -5 : 5)) / 10 + 30; tv = tv < 1 ? 1 : tv > 63 ? 63 : tv; }
 	uint8_t spot[TAG_SPOT_N] = { tag_level(r), b64[when >> 6 & 63], b64[when & 63], b64[tv] };
 	tag_power(1);
-	int held = tag_holds(), ok = 1, old = held && held != 'F';
+	int held = tag_holds_tidy(), ok = 1, old = held && !SPOT_KEEPS(held);
 	for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = spot[i];
-	if (held == 'F') ok = tag_put(TAG_SPOT, spot, TAG_SPOT_N);
+	if (SPOT_KEEPS(held)) ok = tag_put(TAG_SPOT, spot, TAG_SPOT_N);
 	else if (!held) ok = tag_empty(END_NONE);
 	tag_power(0);
 	spot_fresh_ms = !old && ok ? SPOT_FRESH_MS : 0;
@@ -1410,7 +1550,7 @@ static void spot_age(void)
 	spot_fresh_ms = 0;
 	tag_power(1);
 	int held = tag_holds();
-	if (held == 'F' && tag_spot[0] != '.' && !(ABC_VAL(tag_spot[1]) & SPOT_OLD >> 6)) {
+	if (SPOT_KEEPS(held) && tag_spot[0] != '.' && !(ABC_VAL(tag_spot[1]) & SPOT_OLD >> 6)) {
 		uint8_t hi = b64[ABC_VAL(tag_spot[1]) | SPOT_OLD >> 6];
 		if (!tag_put(TAG_SPOT + 1, &hi, 1)) printf("tag: marking the spot old failed\n");
 	}
@@ -1493,7 +1633,7 @@ static void dose_period(void)
 	reading_t r;
 	r.ms = dsp_mean_square(&m);
 	int32_t dbfs = dsp_level_dbfs_q8(&m);
-	r.dba = dbfs == INT32_MIN ? INT32_MIN : dbfs + CAL_DB_Q8;
+	r.dba = dbfs == INT32_MIN ? INT32_MIN : dbfs + cal_q8();
 	// Overloaded only if a real share of the period clipped. A key striking the case right at the
 	// mic clips for a few ms; with any clip counting, one knock marked the whole minute as 100+.
 	r.overload = per.n && per.clip_n >= per.n / DOSE_CLIP_SHARE;
@@ -1512,12 +1652,12 @@ static void dose_period(void)
 		m.energy = raw_energy;
 		int32_t raw = dsp_level_dbfs_q8(&m);
 		printf("rattle");
-		print_q8("raw_dBA", raw == INT32_MIN ? INT32_MIN : raw + CAL_DB_Q8);
+		print_q8("raw_dBA", raw == INT32_MIN ? INT32_MIN : raw + cal_q8());
 		// SysTick runs at HCLK, 12 MHz while measuring
 		printf(" events=%lu rattle=%lu late=%lu lost=%lu cpu=%lu.%lu%%\n", (unsigned long)rattle.events,
 		       (unsigned long)rattle.rattles, (unsigned long)rattle.late, (unsigned long)rattle.lost,
-		       (unsigned long)(rattle_ticks / (DOSE_PERIOD_S * (FUNCONF_SYSTEM_CORE_CLOCK / 2 / 100))),
-		       (unsigned long)(rattle_ticks / (DOSE_PERIOD_S * (FUNCONF_SYSTEM_CORE_CLOCK / 2 / 1000)) % 10));
+		       (unsigned long)(rattle_ticks / (period_s() * (FUNCONF_SYSTEM_CORE_CLOCK / 2 / 100))),
+		       (unsigned long)(rattle_ticks / (period_s() * (FUNCONF_SYSTEM_CORE_CLOCK / 2 / 1000)) % 10));
 		rattle.events = rattle.rattles = rattle.lost = rattle.late = 0;
 		rattle_ticks = 0;
 	}
@@ -1535,7 +1675,7 @@ static void dose_period(void)
 	if (t10 != INT32_MIN) { int v = (t10 + (t10 < 0 ? -5 : 5)) / 10 + 30; extra[1] = b64[v < 1 ? 1 : v > 63 ? 63 : v]; }
 	if (per.g_raw_n) {                                        // the raw level over the group's valid periods
 		reading_t g = { .ms = 0, .overload = (int)per.g_raw_overload, .invalid = 0 };
-		g.dba = dsp_ms_dbfs_q8(per.g_raw_ms / per.g_raw_n) + CAL_DB_Q8;
+		g.dba = dsp_ms_dbfs_q8(per.g_raw_ms / per.g_raw_n) + cal_q8();
 		extra[2] = tag_level(&g);
 	}
 	if ((dose_logged_samples() + 1) % TAG_LEN_EVERY == 0) {
@@ -1548,7 +1688,7 @@ static void dose_period(void)
 	dose.next++;
 	dose_save();
 	if (weak) { dose_log_end(END_LOW_BATTERY); dose_stop(DOSE_DONE); dose_print("low_battery"); }
-	else if (dose_elapsed_s() >= DOSE_MAX_S) { dose_log_end(END_AUTO_OFF); dose_stop(DOSE_DONE); dose_print("auto_off"); }   // kept: a click still shows it
+	else if (dose_elapsed_s() >= dose_max_s()) { dose_log_end(END_AUTO_OFF); dose_stop(DOSE_DONE); dose_print("auto_off"); }   // kept: a click still shows it
 }
 
 // nap() during a run: capture until the button is pressed or the run ends. Also counts down a
@@ -1585,8 +1725,12 @@ static void wait_release(void);
 static void dose_start(void)
 {
 	leds_bar(4, DUTY_MIN * 4);                                // acknowledge: all on while the LSI is timed
-	int ok = rtc_start();
-	printf("dose rtc ok=%d lsi_hz=%lu\n", ok, (unsigned long)lsi_hz);
+	int clock = clock_set();
+	uint32_t now = clock ? rtc_cnt() : 0;
+	int ok = rtc_start(now);                                  // the LSI timed again; the clock keeps its count
+	dose_t0 = clock ? rtc_cnt() : 0;
+	tag_start_min = clock ? dose_t0 / 60 : START_NONE;
+	printf("dose rtc ok=%d lsi_hz=%lu clock=%d t0=%lu\n", ok, (unsigned long)lsi_hz, clock, (unsigned long)dose_t0);
 	if (!ok) { rtc_stop(); dose.state = DOSE_OFF; show_invalid(DUTY_MAX); return; }
 	dose = (typeof(dose)){ .state = DOSE_ON, .next = 1 };
 	printf("dose temp cal=%08lx now_c10=%ld\n", (unsigned long)*(const volatile uint32_t *)TS_BASE, (long)temp_c10());
@@ -1631,7 +1775,7 @@ static void dose_show(void)
 }
 
 // ---- button ----------------------------------------------------------------------------------
-enum { EV_NONE, EV_SINGLE, EV_DOUBLE, EV_TRIPLE, EV_LONG, EV_HUNT };
+enum { EV_NONE, EV_SINGLE, EV_DOUBLE, EV_TRIPLE, EV_LONG, EV_HUNT, EV_QUAD };
 static int pressed(void) { return funDigitalRead(PA0); }
 
 // Wait for the button to be let go, but not for ever: awake, the board draws several mA, so a
@@ -1642,12 +1786,12 @@ static void wait_release(void)
 }
 
 // Called with the button down. A long press is reported as soon as it is long enough, while
-// still held. Clicks are counted up to three; a double click is reported only once no third one
-// follows, so its measurement starts with the button already released.
-static uint16_t btn_ms[6];                                    // press, gap, press, ... (printed)
+// still held. Clicks are counted up to four; a double or triple click is reported only once no
+// further one follows, so its measurement starts with the button already released.
+static uint16_t btn_ms[8];                                    // press, gap, press, ... (printed)
 static int button_event(void)
 {
-	for (int i = 0; i < 6; i++) btn_ms[i] = 0;
+	for (int i = 0; i < 8; i++) btn_ms[i] = 0;
 	for (int clicks = 1;; clicks++) {
 		uint32_t ms = 0;
 		for (; pressed(); ms += 5) {
@@ -1656,19 +1800,110 @@ static int button_event(void)
 			Delay_Ms(5);
 		}
 		if (ms > CLICK_MAX_MS) return EV_NONE;                // neither a click nor a long press
-		if (clicks == 3) return EV_TRIPLE;
+		if (clicks == 4) return EV_QUAD;
 		Delay_Ms(DEBOUNCE_MS);
 		for (ms = 0; ms < CLICK_GAP_MS && !pressed(); ms += 5) Delay_Ms(5);   // another click?
 		btn_ms[2 * clicks - 1] = DEBOUNCE_MS + ms;
 		if (pressed()) Delay_Ms(DEBOUNCE_MS);
-		if (!pressed()) return clicks == 1 ? EV_SINGLE : EV_DOUBLE;
+		if (!pressed()) return clicks == 1 ? EV_SINGLE : clicks == 2 ? EV_DOUBLE : EV_TRIPLE;
 	}
+}
+
+// ---- the write window: settings and the clock from a phone -----------------------------------
+// Four clicks: for CFG_WINDOW_MS the fob takes a settings record a phone writes into the tag
+// (docs/nfc-config.md; the page's "Fob settings"). The button is the password: outside the window
+// nothing written is acted on. Not during a run, whose tag writes would collide with the phone's.
+// Yellow blinks slowly while it is open; a press closes it. The tag runs from the phone's field
+// meanwhile (its supply is off) and FD is low while the phone is there; once FD has been high for
+// CFG_FD_QUIET_MS the fob powers the tag and reads the message. What follows:
+//   a settings record:   applied (the clock, the settings or both), green twice; invalid: red
+//                        twice. Either way the window closes.
+//   no settings record:  a read, or the page's "Restore the log": the window stays open.
+// In every case a message holding the page's address is rewritten in the fob's own layout (the
+// part after '#' kept byte for byte, the settings record dropped), so the run's fixed offsets hold
+// again; a block that is already right costs no write. Without the address (another app wrote
+// the tag) the log is gone anyway: an empty one, with no spot check.
+#define CFG_WINDOW_MS     60000
+#define CFG_FD_QUIET_MS   500
+#define CFG_BLINK_MS      1000
+
+static int fd_field(void) { return !funDigitalRead(PB0); }   // a reader's field on the coil
+
+// Tag powered: -1 nothing to act on, 0 a record refused, 1 applied. t_gone: ticks when FD went high.
+static int cfg_from_tag(uint32_t t_gone)
+{
+	tagmsg_t t;
+	if (!tag_read_msg()) { printf("cfg: tag read failed\n"); return -1; }
+	int whole = tagmsg_parse(cfg_msg, TAGMSG_MAX, TAG_URL, &t);
+	printf("cfg: message whole=%d hash_at=%ld hash_n=%lu cfg_at=%ld\n", whole, (long)t.hash_at, (unsigned long)t.hash_n, (long)t.cfg_at);
+	if (!whole) return -1;                                    // cut short, or not NDEF: leave it be
+	int res = -1;
+	if (t.cfg_at >= 0) {
+		tagcfg_t c;
+		uint8_t *p = cfg_msg + t.cfg_at;
+		res = tagcfg_decode(p, &c);
+		printf("cfg: record %02x %02x %02x%02x%02x%02x %02x %02x %02x %02x %02x %02x%02x %s\n", p[0], p[1], p[2], p[3], p[4],
+		       p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12], res ? "valid" : "REFUSED");
+		if (res && c.flags & TAGCFG_F_SET) {
+			cfg.period10 = c.period10; cfg.max_h = c.max_h; cfg.trim = c.trim; cfg.plug_db = c.plug_db; cfg.modes = c.modes;
+			cfg_apply();
+			if (!cfg_store()) printf("cfg: storing the settings failed\n");
+			cfg_print("set");
+		}
+		if (res && c.flags & TAGCFG_F_TIME) {
+			uint32_t late = (ticks() - t_gone + FUNCONF_SYSTEM_CORE_CLOCK / 2) / FUNCONF_SYSTEM_CORE_CLOCK;
+			int ok = rtc_start(c.time + late);
+			printf("cfg: clock ok=%d lsi_hz=%lu now=%lu\n", ok, (unsigned long)lsi_hz, (unsigned long)rtc_cnt());
+			if (!ok) res = 0;
+		}
+	}
+	if (!tag_own_layout(&t)) {
+		for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = '.';
+		if (!tag_empty(END_NONE)) printf("cfg: writing an empty message failed\n");
+		printf("cfg: no log of ours in the tag (or too long), an empty one written\n");
+	}
+	return res;
+}
+
+static void cfg_window(void)
+{
+	if (dose.state == DOSE_ON) { for (int i = 0; i < 2; i++) { led_set(LED_R, DUTY_MIN * 4); Delay_Ms(150); led_set(LED_NONE, 0); Delay_Ms(150); } return; }
+	uint32_t duty = duty_for_light(light_mv());
+	wait_release();
+	printf("cfg window open\n");
+	cfg_print("now");
+	int seen = 0, res = -1;
+	uint32_t quiet = 0, t_gone = 0;
+	for (uint32_t ms = 0; ms < CFG_WINDOW_MS && res < 0; ms += 10) {
+		led_set(ms % CFG_BLINK_MS < 100 ? LED_Y : LED_NONE, duty);
+		if (pressed()) { printf("cfg window closed by the button\n"); break; }
+		if (fd_field()) { seen = 1; quiet = 0; }
+		else if (seen && (quiet += 10) >= CFG_FD_QUIET_MS) {
+			seen = 0;
+			t_gone = ticks() - CFG_FD_QUIET_MS * (FUNCONF_SYSTEM_CORE_CLOCK / 1000);
+			led_set(LED_NONE, 0);
+			tag_power(1);
+			res = cfg_from_tag(t_gone);
+			tag_power(0);
+		}
+		Delay_Ms(10);
+	}
+	led_set(LED_NONE, 0);
+	if (res >= 0) {
+		Delay_Ms(200);
+		for (int i = 0; i < 2; i++) { led_set(res ? LED_G : LED_R, duty); Delay_Ms(150); led_set(LED_NONE, 0); Delay_Ms(150); }
+	}
+	printf("cfg window closed res=%d\n", res);
 }
 
 // ---- hunter mode: ultrasound on the bar ------------------------------------------------------
 // Click, then press and hold 2 s: the bar shows how much sound there is at 22-62 kHz, above
 // hearing (docs/ultrasound-hunter.md), to walk round and find what is loud for a cat. Any press
 // ends it, or HUNT_MAX_MS. A dosimeter run is stopped first, as a long press would.
+// With the setting TAGCFG_M_HUNT_W (docs/nfc-config.md) it follows the meter's weighted level
+// instead (A or C as set), to find what hums audibly: the meter's capture at 1.5 MHz and 24 MHz,
+// a level every HUNT_W_BLOCK_MS from dsp_take_dbfs_q8, through the same baseline, steps and
+// smoothing.
 // The core runs at 72 MHz meanwhile, for a 4.5 MHz mic clock (72 / 16): the mic's own noise then
 // stays low up to about 68 kHz, where at the meter's clocks it rises from 25 or 45 kHz. Blocks of
 // 14.6 ms are captured and then processed (src/hunter.c), a few updates a second.
@@ -1689,6 +1924,17 @@ static int button_event(void)
 #define HUNT_SMOOTH      8
 #define HUNT_SHOW_EVERY  4
 #define HUNT_CLK_HZ      72000000U
+#define HUNT_W_BLOCK_MS  50
+
+// The weighted hunter's next level: HUNT_W_BLOCK_MS of capture; INT32_MIN if the button ended it
+static int32_t hunt_weighted_block(void)
+{
+	for (uint32_t ms = 0; ms < HUNT_W_BLOCK_MS; ms += 5) { if (pressed()) return INT32_MIN; Delay_Ms(5); }
+	NVIC_DisableIRQ(DMA1_Channel2_IRQn);
+	int32_t db = dsp_take_dbfs_q8((dsp_t *)&dsp);
+	NVIC_EnableIRQ(DMA1_Channel2_IRQn);
+	return db;
+}
 
 static void hunter(void)
 {
@@ -1700,22 +1946,41 @@ static void hunter(void)
 	uint32_t duty = duty_for_light(light_mv());
 	for (int n = 1; n <= 4; n++) { leds_bar(n, duty); Delay_Ms(60); }   // acknowledge: a quick sweep up
 	leds_bar(0, 0);
-	printf("hunter on\n");
+	int weighted = (cfg.modes & TAGCFG_M_HUNT_W) != 0;
+	uint32_t clk_hz = weighted ? FUNCONF_SYSTEM_CORE_CLOCK : HUNT_CLK_HZ;
+	printf("hunter on (%s)\n", weighted ? (meter_weighting() ? "C" : "A") : "ultrasound");
 	wait_release();
-	core_mul(9);                                              // Delay_Ms(n) lasts n/3 ms from here
 	mic_presc = SPI_BaudRatePrescaler_16;
-	mic_start();
-	Delay_Ms(SETTLE_MS * 3);
+	if (weighted) {
+		dsp_reset((dsp_t *)&dsp, SETTLE_MS * FS_OUT_HZ_X2 / 2000);
+		overruns = 0;
+		capturing = 1;
+		mic_start();
+		Delay_Ms(SETTLE_MS + 10);                             // past dsp_reset's settling, then from nothing
+		NVIC_DisableIRQ(DMA1_Channel2_IRQn);
+		dsp_take_dbfs_q8((dsp_t *)&dsp);
+		NVIC_EnableIRQ(DMA1_Channel2_IRQn);
+	} else {
+		core_mul(9);                                          // Delay_Ms(n) lasts n/3 ms from here
+		mic_start();
+		Delay_Ms(SETTLE_MS * 3);
+	}
 	uint64_t elapsed = 0;
 	uint32_t t = ticks(), blocks = 0;
 	int32_t smooth = INT32_MIN, first = 0, base = 0;
 	int shown = 0, ended = 0;
 	led_set(LED_G, duty);                                    // green: measuring the room
-	while (!ended && elapsed < (uint64_t)HUNT_MAX_MS * (HUNT_CLK_HZ / 1000)) {
-		ultra_pos = 0;
-		while (ultra_pos < ULTRA_BYTES) if (pressed()) { ended = 1; break; }
-		if (ended) { ultra_pos = ULTRA_BYTES; break; }
-		int32_t db = hunter_level_q8(ultra_buf, ULTRA_BYTES, HUNT_SKIP);
+	while (!ended && elapsed < (uint64_t)HUNT_MAX_MS * (clk_hz / 1000)) {
+		int32_t db;
+		if (weighted) {
+			db = hunt_weighted_block();
+			if (pressed()) { ended = 1; break; }
+		} else {
+			ultra_pos = 0;
+			while (ultra_pos < ULTRA_BYTES) if (pressed()) { ended = 1; break; }
+			if (ended) { ultra_pos = ULTRA_BYTES; break; }
+			db = hunter_level_q8(ultra_buf, ULTRA_BYTES, HUNT_SKIP);
+		}
 		if (db == INT32_MIN) db = -120 * 256;                 // silence (no bits changing)
 		// Exponential average in dB, the first block taken as it is
 		smooth = smooth == INT32_MIN ? db : smooth + (db - smooth) / HUNT_SMOOTH;
@@ -1745,7 +2010,7 @@ static void hunter(void)
 		t = now;
 	}
 	mic_stop();
-	core_mul(3);
+	if (!weighted) core_mul(3);
 	mic_presc = SPI_BaudRatePrescaler_16;
 	leds_bar(0, 0);
 	for (int n = 4; n >= 1; n--) { leds_bar(n, duty); Delay_Ms(60); }   // and down when it ends
@@ -1862,6 +2127,7 @@ int main(void)
 	supply_t s = supply_mv();
 	int woke = (csr & PWR_CSR_SBF) != 0;
 	dose_load();
+	cfg_load();
 	if (!woke) {
 		// Power-on, or the reset after flashing: a dosimeter run does not survive it.
 		if (dose.state != DOSE_OFF) { rtc_stop(); dose.state = DOSE_OFF; dose_save(); }
@@ -1929,6 +2195,7 @@ int main(void)
 			break;
 #endif
 		case EV_HUNT: if (spot_fresh_ms) spot_age(); hunter(); break;
+		case EV_QUAD: if (spot_fresh_ms) spot_age(); cfg_window(); break;
 		case EV_LONG:
 			if (dose.state == DOSE_ON) {
 				// stop: the bar empties R -> G

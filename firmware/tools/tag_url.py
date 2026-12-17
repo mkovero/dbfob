@@ -16,10 +16,12 @@ The part after '#' (see docs/index.html, which draws it):
   digits for those 10 minutes: the cell under load (0 none, else 700 + 20 n mV) and the MCU's
   temperature (0 none, else n - 30 C). Format E (2026-12-15) adds a third: the level of those 10
   before the key-rattle filter, coded as a sample. Format F (2026-12-15) adds a fourth spot digit:
-  the fob's temperature at the spot check (0 none, else n - 30 C). Format B is C with the spot always old; format A, written
+  the fob's temperature at the spot check (0 none, else n - 30 C). Format G (2026-12-17) adds after
+  the spot the meter's weighting (A = A, B = C) and the run's start in 4 digits, minutes since
+  2026-01-01 00:00 UTC ('....' = the fob's clock was not set). Format B is C with the spot always old; format A, written
   before 2026-12-12, has no spot check.
 """
-import math, struct, sys
+import datetime, math, struct, sys
 
 ABC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 PAGE = 'https://fob.mui.fi/'
@@ -54,26 +56,37 @@ def main():
     if '#' in a:
         f = a.split('#', 1)[1]
         period = ABC.index(f[1]) * 10
-        head = 3 if f[0] == 'A' else 7 if f[0] == 'F' else 6
+        head = 3 if f[0] == 'A' else 7 if f[0] == 'F' else 12 if f[0] == 'G' else 6
         if f[0] != 'A' and all(c in ABC for c in f[3:6]):
             v, at = ABC.index(f[3]), ABC.index(f[4]) * 64 + ABC.index(f[5])
-            fresh = f[0] in 'CDEF' and not at & 2048
+            fresh = f[0] in 'CDEFG' and not at & 2048
             at &= 2047
             lv = 'invalid' if v == 0 else f'{37 + v}{"+" if v == 63 else ""} dBA'
             when = 'not during this run' if at == 2047 else f'during the run, after {at} samples ({at * period / 3600:.2f} h)'
-            tv = ABC.index(f[6]) if f[0] == 'F' and f[6] in ABC else 0
+            tv = ABC.index(f[6]) if f[0] in 'FG' and f[6] in ABC else 0
             print(f'last spot check: {lv}, {when}' + (f', {tv - 30} C' if tv else '') + (', under a minute old' if fresh else ''))
         elif f[0] != 'A':
             print('no spot check yet')
+        unit = 'dBA'
+        if f[0] == 'G':
+            unit = 'dBC' if f[7] == 'B' else 'dBA'
+            st = f[8:12]
+            if all(c in ABC for c in st):
+                m = 0
+                for c in st: m = m * 64 + ABC.index(c)
+                t0 = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(minutes=m)
+                print(f'weighting {unit[2]}, run started {t0:%Y-%m-%d %H:%M} UTC')
+            else:
+                print(f'weighting {unit[2]}, start time unknown (the clock was not set)')
         levels, extras = [], []                    # extras: (after sample, cell mV, temp C, raw dBA)
         body = f[head:]
-        g = 13 if f[0] in 'EF' else 12
+        g = 13 if f[0] in 'EFG' else 12
         for i, c in enumerate(body):
             if c not in ABC: break                         # '.' = not written
-            if f[0] in 'DEF' and i % g >= 10:
+            if f[0] in 'DEFG' and i % g >= 10:
                 if i % g == g - 1:
                     cv, tv = ABC.index(body[i - g + 11]), ABC.index(body[i - g + 12])
-                    rv = ABC.index(c) if f[0] in 'EF' else 0
+                    rv = ABC.index(c) if f[0] in 'EFG' else 0
                     extras.append((len(levels), 700 + 20 * cv if cv else None, tv - 30 if tv else None,
                                    37 + rv if rv else None))
                 continue
@@ -87,17 +100,18 @@ def main():
             laeq = 10 * math.log10(sum(10 ** (l / 10) for l in valid) / len(valid))
             hours = len(levels) * period / 3600
             for name, off in (('bare ear', 0), ('with plugs', 12)):
-                print(f'LAeq {laeq - off:.1f} dBA  dose {100 * 10 ** ((laeq - off - 85) / 10) * hours / 8:.1f} %  ({name})')
-            print(f'min {min(valid)}  max {max(valid)} dBA' + ('  (100 = 100 or more)' if max(valid) >= 100 else ''))
+                print(f'L{unit[2]}eq {laeq - off:.1f} {unit}  dose {100 * 10 ** ((laeq - off - 85) / 10) * hours / 8:.1f} %  ({name})'
+                      + ('  (C-weighted: not the regulation dose)' if unit == 'dBC' else ''))
+            print(f'min {min(valid)}  max {max(valid)} {unit}' + ('  (100 = 100 or more)' if max(valid) >= 100 else ''))
         if extras:
-            print('cell under load, temperature' + (', level before / after the rattle filter' if f[0] in 'EF' else '')
+            print('cell under load, temperature' + (', level before / after the rattle filter' if f[0] in 'EFG' else '')
                   + ', each over the 10 samples before:')
             for n, c, t, r in extras:
                 line = f'  {n * period / 3600:5.2f} h  {"-" if c is None else f"{c / 1000:.2f}"} V  {"-" if t is None else t} C'
-                if f[0] in 'EF':
+                if f[0] in 'EFG':
                     lv = [l for l in levels[max(0, n - 10):n] if l is not None]
                     after = 10 * math.log10(sum(10 ** (l / 10) for l in lv) / len(lv)) if lv else None
-                    line += f'  {"-" if r is None else r} / {"-" if after is None else f"{after:.0f}"} dBA'
+                    line += f'  {"-" if r is None else r} / {"-" if after is None else f"{after:.0f}"} {unit}'
                 print(line)
         if '--all' in sys.argv:
             for i, l in enumerate(levels):
