@@ -13,7 +13,7 @@
 #                - raw mic bits at 4.5 MHz (core briefly at 72 MHz) and 3 MHz, at power-on and on each double click (instead of the
 #                  spot check), for ../tools/ultra_spectrum.py: is there anything above 20 kHz to see?
 #   make CPHA=1  - sample the mic's data on the clock's falling edge instead (bring-up comparison)
-#   make RATTLE=0 - without the key-rattle filter in the dosimeter (../src/rattle.c, on by default)
+#   make RATTLE=1 - with the key-rattle filter in the dosimeter (../src/rattle.c, off by default)
 #   make DOSE_PERIOD=10 - dosimeter period of 10 s instead of 60 (bench)
 #   make MARK=1 - a single click during a run marks a step of a test: one green blink, and that
 #                 period is logged as invalid, a separator in the tag (and the click's noise is out)
@@ -75,8 +75,10 @@ endif
 ifneq ($(PCM_BAUD),)
 EXTRA_CFLAGS += -DPCM_BAUD=$(PCM_BAUD)
 endif
-# Key-rattle filter in the dosimeter (../src/rattle.c); RATTLE=0 leaves it out, and so does PCM=1
-# (both would not fit in RAM, and a recording does not need it)
+# Key-rattle filter in the dosimeter (../src/rattle.c), off by default: in two commutes the keys
+# added about 1 dB, the pocket up to 5, and a filter that may hide real sound is not worth it.
+# RATTLE=1 builds it in; PCM=1 never does (both would not fit in RAM)
+RATTLE ?= 0
 ifeq ($(PCM),1)
 RATTLE := 0
 endif
