@@ -24,6 +24,8 @@
 #                  at power-on and on each double click, until a press, for ../tools/pcm.py: a
 #                  key-rattle filter designed on recordings through the fob. Implies PRINTF=debug.
 #                  PCM_BYTES=2 (x / 8), PCM_BAUD=n.
+#   make flash CLOCK=1 - bench: set the fob's clock to the build's time at power-on, if it is not set
+#                  (a phone's Set clock without the phone; docs/nfc-config.md)
 #   make flash RUN=1 - bench: start a dosimeter run at power-on, as a long press would (the programmer
 #                      can then test a run with nobody at the button)
 #   make flash CONT=1 - bench test of the measurement's current: runs its phases at power-on and stays
@@ -93,10 +95,17 @@ endif
 ifeq ($(PRINTF),debug)
 EXTRA_CFLAGS += -DDBFOB_DEBUG_PRINTF
 endif
+# CLOCK=1: bench only. At power-on, if the fob's clock is not set, set it to the build's time (UTC,
+# seconds since 2026-01-01), as a phone's settings record would: Standby current with the clock
+# running, without the phone. Late by the time between the build and the power-on.
+ifeq ($(CLOCK),1)
+CLOCK_NOW := $(shell echo $$(( $$(date +%s) - 1767225600 )))
+EXTRA_CFLAGS += -DCLOCK_AT_BUILD=$(CLOCK_NOW)UL
+endif
 
 # Rebuild when the options change: a stamp file named after them. No `make clean` needed.
-FLAGS_STAMP := .flags-printf_$(PRINTF)-cpha_$(CPHA)-dose_$(DOSE_PERIOD)-demo_$(DEMO)-ultra_$(ULTRA)-cont_$(CONT)-run_$(RUN)-feat_$(FEAT)-pcm_$(PCM)_$(PCM_BYTES)_$(PCM_BAUD)-rattle_$(RATTLE)-mark_$(MARK)
-EXTRA_ELF_DEPENDENCIES := $(FLAGS_STAMP) ../src/dsp.c ../src/dsp.h ../src/cic_tables.h ../src/filters.h ../src/hunter.c ../src/rattle.c ../src/rattle.h ../src/rattle_coef.h
+FLAGS_STAMP := .flags-printf_$(PRINTF)-cpha_$(CPHA)-dose_$(DOSE_PERIOD)-demo_$(DEMO)-ultra_$(ULTRA)-cont_$(CONT)-run_$(RUN)-feat_$(FEAT)-pcm_$(PCM)_$(PCM_BYTES)_$(PCM_BAUD)-rattle_$(RATTLE)-mark_$(MARK)-clock_$(CLOCK)$(CLOCK_NOW)
+EXTRA_ELF_DEPENDENCIES := $(FLAGS_STAMP) ../src/dsp.c ../src/dsp.h ../src/cic_tables.h ../src/filters.h ../src/hunter.c ../src/rattle.c ../src/rattle.h ../src/rattle_coef.h ../src/tagmsg.c ../src/tagmsg.h
 ifneq ($(PRINT),)
 $(error PRINT=$(PRINT): the option is spelled PRINTF)
 endif

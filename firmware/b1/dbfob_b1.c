@@ -2154,6 +2154,13 @@ int main(void)
 #endif
 		spot_age();
 		tag_url_dump();
+#ifdef CLOCK_AT_BUILD
+		if (!clock_set()) {                                   // make CLOCK=1: the clock without a phone
+			int ok = rtc_start(CLOCK_AT_BUILD);
+			printf("clock set to the build's time: ok=%d lsi_hz=%lu now=%lu\n", ok, (unsigned long)lsi_hz, (unsigned long)rtc_cnt());
+		}
+#endif
+		printf("clock %s now=%lu\n", clock_set() ? "set" : "not set", (unsigned long)((RCC->BDCTLR & RCC_RTCEN) ? rtc_cnt() : 0));
 #ifdef CONT_TEST
 		cont_floor();
 #endif
