@@ -51,6 +51,17 @@
   p.spot { margin: 16px 0; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
   a { color: inherit; }
   code { font-size: .85em; }
+  /* fob settings over Web NFC (Android Chrome only) */
+  details.cfg { margin: 20px 0 0; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  details.cfg summary { cursor: pointer; font-weight: 650; }
+  .cfg label { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 10px 0; }
+  .cfg select, .cfg input { font: inherit; background: #000; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
+  .cfg input { width: 6em; }
+  .cfg button { font: inherit; font-weight: 650; background: #1d1c19; color: var(--fg); border: 1px solid var(--line);
+                border-radius: 8px; padding: 9px 14px; margin: 6px 8px 0 0; }
+  .cfg button:disabled { opacity: .4; }
+  .cfg .msg { color: var(--dim); font-size: .9rem; margin: 10px 0 0; min-height: 1.4em; white-space: pre-wrap; }
+  .cfg .msg.bad { color: var(--bad); } .cfg .msg.ok { color: var(--ok); }
 </style>
 </head>
 <body>
@@ -82,14 +93,17 @@
 //       Format E: as D, with a third digit after every 10: the level of those 10 before the
 //       fob's key-rattle filter, coded as a sample (keys knocking on the case taken out).
 //       Format F: as E, with a fourth spot digit: the fob's temperature then (0 = none, else n - 30 C).
+//       Format G: as F, then the weighting (A = dBA, B = dBC) and 4 digits: the run's start in minutes
+//       since 2026-01-01 00:00 UTC, most significant first ('....' = the fob's clock was not set).
 const ABC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const PLUG_DB = 12, CRIT = 85, DAY_S = 8 * 3600;
 const ENDS = ['still running when read', 'stopped by hand', 'stopped by itself', 'stopped: cell low', 'no run yet'];
 const BANDS = [[83, 'green'], [90, 'yellow'], [96, 'orange'], [Infinity, 'red']];
+const EPOCH = Date.UTC(2026, 0, 1);   // the fob's clock: seconds (record) or minutes (format G) since then
 
 function decode(frag) {
-  const f = frag[0], head = f === 'A' ? 3 : f === 'F' ? 7 : 6;
-  if (frag.length < head || !'ABCDEF'.includes(f)) return null;
+  const f = frag[0], head = f === 'A' ? 3 : f === 'F' ? 7 : f === 'G' ? 12 : 6;
+  if (frag.length < head || !'ABCDEFG'.includes(f)) return null;
   const p = ABC.indexOf(frag[1]), e = ABC.indexOf(frag[2]);
   if (p < 1 || e < 0) return null;
   let spot = null;
@@ -97,28 +111,34 @@ function decode(frag) {
     const [v, hi, lo] = [...frag.slice(3, 6)].map(c => ABC.indexOf(c));
     if (v >= 0 && hi >= 0 && lo >= 0) {
       const at = (hi * 64 + lo) & 2047;
-      const t = f === 'F' ? ABC.indexOf(frag[6]) : 0;
-      spot = { level: v === 0 ? null : 37 + v, at: at === 2047 ? null : at, fresh: 'CDEF'.includes(f) && hi < 32,
+      const t = 'FG'.includes(f) ? ABC.indexOf(frag[6]) : 0;
+      spot = { level: v === 0 ? null : 37 + v, at: at === 2047 ? null : at, fresh: 'CDEFG'.includes(f) && hi < 32,
                temp: t > 0 ? t - 30 : null };
     }
   }
   // extras: { at: samples before, cell V, temp C, raw: the level before the rattle filter (E) }
-  const levels = [], extras = [], body = frag.slice(head), g = 'EF'.includes(f) ? 13 : 12;
+  let cw = false, start = null;
+  if (f === 'G') {
+    cw = frag[7] === 'B';
+    const m = [...frag.slice(8, 12)].map(c => ABC.indexOf(c));
+    if (m.every(d => d >= 0)) start = EPOCH + 60000 * m.reduce((a, d) => a * 64 + d, 0);
+  }
+  const levels = [], extras = [], body = frag.slice(head), g = 'EFG'.includes(f) ? 13 : 12;
   for (let i = 0; i < body.length; i++) {
     const v = ABC.indexOf(body[i]);
     if (v < 0) break;
-    if ('DEF'.includes(f) && i % g >= 10) {
+    if ('DEFG'.includes(f) && i % g >= 10) {
       if (i % g === g - 1) {
         const c = ABC.indexOf(body[i - g + 11]), t = ABC.indexOf(body[i - g + 12]);
         extras.push({ at: levels.length, cell: c ? (700 + 20 * c) / 1000 : null, temp: t ? t - 30 : null,
-                      raw: 'EF'.includes(f) ? (v ? 37 + v : null) : undefined });
+                      raw: 'EFG'.includes(f) ? (v ? 37 + v : null) : undefined });
       }
       continue;
     }
     levels.push(v === 0 ? null : 37 + v);
   }
   return { period: p * 10, end: ENDS[e] || 'ended', running: e === 0, none: e === 4, spot, levels, extras,
-           continuous: 'DEF'.includes(f) };
+           continuous: 'DEFG'.includes(f), cw, start, format: f };
 }
 
 function stats(run) {
@@ -143,6 +163,14 @@ const el = (tag, attrs, text) => {
   return n;
 };
 
+// an x axis label: the time since the start, or with the fob's clock set (format G) the time of day
+function tick(run, i, xstep, xmax) {
+  if (run.start === null || run.start === undefined)
+    return xstep < 0.5 ? Math.round(i * xstep * 60) + (i ? '' : ' min') : (i * xstep) + (i ? '' : ' h');
+  if (xmax / xstep > 8 && i % 2) return '';   // 23:10 is wider than 1 h: every other one
+  return new Date(run.start + i * xstep * 3600000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
 function chart(run, st) {
   const W = 420, H = 280, L = 28, R = 40, T = 10, B = 24;
   const hours = st.seconds / 3600;
@@ -154,7 +182,7 @@ function chart(run, st) {
   const dstep = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2500].find(s => 4 * s >= st.dose) || 5000;
   const dmax = 4 * dstep, yd = d => T + (H - T - B) * (1 - Math.min(d, dmax) / dmax);
   const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img',
-    'aria-label': 'Sound level in dBA and running noise dose over the run' });
+    'aria-label': run.cw ? 'Sound level in dBC over the run' : 'Sound level in dBA and running noise dose over the run' });
   for (const [lo, hi, c] of [[40, 84, 'green'], [84, 91, 'yellow'], [91, 97, 'orange'], [97, 100, 'red']])
     svg.append(el('rect', { x: L, y: y(hi), width: W - L - R, height: y(lo) - y(hi), fill: `var(--${c})` }));
   for (let db = ymin; db <= ymax; db += 10) {
@@ -163,10 +191,10 @@ function chart(run, st) {
   }
   for (let i = 0; i * xstep <= xmax + 1e-6; i++)
     svg.append(el('text', { x: x(i * xstep), y: H - B + 15, 'text-anchor': 'middle' },
-      xstep < 0.5 ? Math.round(i * xstep * 60) + (i ? '' : ' min') : (i * xstep) + (i ? '' : ' h')));
-  for (let i = 0; i <= 4; i++)
+      tick(run, i, xstep, xmax)));
+  for (let i = 0; i <= 4 && !run.cw; i++)
     svg.append(el('text', { x: W - R + 5, y: yd(dstep * i) + 4, style: 'fill:var(--dose)' }, dstep * i + ' %'));
-  if (dmax >= 100) svg.append(el('line', { x1: L, x2: W - R, y1: yd(100), y2: yd(100), stroke: 'var(--dose)',
+  if (dmax >= 100 && !run.cw) svg.append(el('line', { x1: L, x2: W - R, y1: yd(100), y2: yd(100), stroke: 'var(--dose)',
     'stroke-width': .8, 'stroke-dasharray': '5,4' }));
   let pts = [];
   const flush = () => { if (pts.length) svg.append(el(pts.length > 1 ? 'polyline' : 'circle', pts.length > 1
@@ -174,7 +202,7 @@ function chart(run, st) {
     : { cx: pts[0].split(',')[0], cy: pts[0].split(',')[1], r: 1.5, fill: 'var(--level)' })); pts = []; };
   run.levels.forEach((l, i) => l === null ? flush() : pts.push(`${x((i + .5) * run.period / 3600).toFixed(1)},${y(l).toFixed(1)}`));
   flush();
-  for (const [off, dash] of [[0, ''], [PLUG_DB, '6,3']]) {
+  for (const [off, dash] of run.cw ? [] : [[0, ''], [PLUG_DB, '6,3']]) {
     let sum = 0;
     const p = run.levels.map((l, i) => {
       if (l !== null) sum += 100 * 10 ** ((l - off - CRIT) / 10) * run.period / DAY_S;
@@ -215,7 +243,7 @@ function chart2(run, st) {
     svg.append(el('text', { x: W - R + 5, y: yt(t) + 4, style: 'fill:var(--temp)' }, t + '°'));
   for (let i = 0; i * xstep <= xmax + 1e-6; i++)
     svg.append(el('text', { x: x(i * xstep), y: H - B + 15, 'text-anchor': 'middle' },
-      xstep < 0.5 ? Math.round(i * xstep * 60) + (i ? '' : ' min') : (i * xstep) + (i ? '' : ' h')));
+      tick(run, i, xstep, xmax)));
   for (const [k, yk, c] of [['cell', yv, 'var(--cell)'], ['temp', yt, 'var(--temp)']]) {
     const pts = run.extras.filter(e => e[k] !== null).map(e => `${x((e.at - 5) * run.period / 3600).toFixed(1)},${yk(e[k]).toFixed(1)}`);
     if (pts.length > 1) svg.append(el('polyline', { points: pts.join(' '), fill: 'none', stroke: c, 'stroke-width': 1.6, 'stroke-linejoin': 'round' }));
@@ -224,7 +252,7 @@ function chart2(run, st) {
   return svg;
 }
 
-function show() {
+function render(run) {
   const out = document.getElementById('out');
   out.textContent = '';
   document.querySelectorAll('.now').forEach(n => n.remove());
@@ -232,9 +260,9 @@ function show() {
     if (text !== undefined) n.textContent = text; out.append(n); return n; };
   const frag = decodeURIComponent(location.hash.slice(1));
   if (!frag) { add('p', '', 'Tap the fob with a phone after a dosimeter run to see the night here.'); return; }
-  const run = decode(frag);
   if (!run) { add('p', '', 'This address does not hold a run this page can read. The fob may be newer than the page.'); return; }
   // the spot check: first and large while it is fresh (under a minute old), else a line after the run
+  const U = run.cw ? 'dB(C)' : 'dB(A)';
   const sp = run.spot, band = l => BANDS.find(([hi]) => l <= hi)[1], lv = l => l >= 100 ? '100+' : l;
   let oldSpot = null;
   if (sp && sp.fresh && sp.level !== null) {
@@ -245,12 +273,12 @@ function show() {
     line('num ' + band(sp.level), lv(sp.level));
     const len = String(lv(sp.level)).length;
     if (len > 2) now.lastChild.style.fontSize = `min(${Math.floor(140 / len)}vw, 46svh)`;   // 100+ fits the width
-    line('unit ' + band(sp.level), 'dB(A)');
+    line('unit ' + band(sp.level), U);
     if (sp.temp !== null) line('temp', sp.temp + ' °C');
     document.querySelector('main').before(now);
   } else if (sp) {
     oldSpot = Object.assign(document.createElement('p'), { className: 'spot', textContent: sp.level === null
-      ? 'Last spot check: no valid reading' : `Last spot check ${lv(sp.level)} dB(A)` +
+      ? 'Last spot check: no valid reading' : `Last spot check ${lv(sp.level)} ${U}` +
         (sp.temp != null ? `, ${sp.temp} °C` : '') });
   }
   const done = () => { if (oldSpot) out.append(oldSpot); };
@@ -260,15 +288,16 @@ function show() {
   if (!st.valid) { add('p', '', st.n ? 'The run holds no valid readings.' : 'The run has no samples yet. Tap again in a few minutes.'); done(); return; }
   document.getElementById('sub').textContent = `A run of ${hm(st.seconds)}, ${run.end}.`;
   const cls = st.dose >= 100 ? 'bad' : st.dose >= 50 ? 'warn' : 'ok';
-  add('p', 'verdict ' + cls, `${pct(st.dose)} % of a day's noise allowance${run.running ? ' so far' : ''}`);
-  add('p', 'sub', st.dose >= 100
+  if (run.cw) add('p', 'verdict', `${st.laeq.toFixed(0)} dB(C) on average${run.running ? ' so far' : ''}`);
+  else add('p', 'verdict ' + cls, `${pct(st.dose)} % of a day's noise allowance${run.running ? ' so far' : ''}`);
+  if (!run.cw) add('p', 'sub', st.dose >= 100
     ? `Over the limit for bare ears. With earplugs (${PLUG_DB} dB) it would have been ${pct(st.plug)} %.`
     : `Bare ears. With earplugs (${PLUG_DB} dB): ${pct(st.plug)} %.`);
   const facts = add('div', 'facts');
   // continuous (format D): no sample count, only the time that could not be measured, if any
   const missing = st.n - st.valid;
-  const facts4 = [[st.laeq.toFixed(0) + '|dB(A)', 'average'],
-                  [(st.max >= 100 ? '100+' : st.max) + '|dB(A)', run.continuous ? 'loudest' : 'loudest sampled'],
+  const facts4 = [[st.laeq.toFixed(0) + '|' + U, 'average'],
+                  [(st.max >= 100 ? '100+' : st.max) + '|' + U, run.continuous ? 'loudest' : 'loudest sampled'],
                   [hm(st.seconds), run.continuous && missing ? `measured, ${hm(missing * run.period)} missing` : 'measured']];
   if (!run.continuous) facts4.push([st.valid + (st.valid < st.n ? ' of ' + st.n : ''), 'samples']);
   if (facts4.length === 3) { facts.classList.add('three'); facts.style.gridTemplateColumns = 'repeat(3, 1fr)'; }
@@ -282,9 +311,9 @@ function show() {
   const fig = add('figure');
   fig.append(chart(run, st));
   const cap = document.createElement('figcaption'); cap.className = 'key';
-  cap.innerHTML = '<i style="border-color:var(--level)"></i>dB(A)' +
+  cap.innerHTML = `<i style="border-color:var(--level)"></i>${U}` + (run.cw ? '' :
     '<i style="border-color:var(--dose)"></i>for bare ear' +
-    '<i style="border-color:var(--dose);border-top-style:dashed"></i>with earplugs' +
+    '<i style="border-color:var(--dose);border-top-style:dashed"></i>with earplugs') +
     (run.spot && run.spot.at !== null && run.spot.level !== null ? ' &nbsp;◆ last spot check' : '');
   fig.append(cap);
   if (run.extras.length) {
@@ -307,13 +336,158 @@ function show() {
       sf += lv.reduce((a, l) => a + 10 ** (l / 10), 0) / lv.length;
     }
     if (sf) add('p', 'note', `Keys knocking on the fob taken out: ${(10 * Math.log10(sr / sf)).toFixed(1)} dB ` +
-      `(${(10 * Math.log10(sr / raws.length)).toFixed(0)} dB(A) average before the filter).`);
+      `(${(10 * Math.log10(sr / raws.length)).toFixed(0)} ${U} average before the filter).`);
   }
   done();
   add('p', 'note', (run.continuous ? `The fob measured all the time; each point is the average over ${run.period} s. `
     : `One ${run.period >= 60 ? 'second' : 'short sample'} is measured every ${run.period} s and stands for the whole interval. `) +
-    `The allowance is the NIOSH one: 85 dB(A) for 8 hours is 100 %, and every 3 dB more halves the time.` +
-    (st.top ? ` ${st.top} ${run.continuous ? 'point' : 'sample'}${st.top > 1 ? 's' : ''} read 100 dB(A) or more (red dots): those are lower bounds, so the true dose is higher.` : ''));
+    (run.cw ? 'This run was C-weighted, which keeps the bass that A-weighting plays down. The noise allowance is defined in dB(A), so the page shows no dose for it.'
+      : `The allowance is the NIOSH one: 85 dB(A) for 8 hours is 100 %, and every 3 dB more halves the time.`) +
+    (st.top ? ` ${st.top} ${run.continuous ? 'point' : 'sample'}${st.top > 1 ? 's' : ''} read 100 ${U} or more (red dots): those are lower bounds${run.cw ? '' : ', so the true dose is higher'}.` : ''));
+}
+// ---- fob settings and clock, written to the tag over Web NFC (docs/nfc-config.md) ----
+// The page writes two records: the address it was opened with (so the log survives and a tap
+// still opens this page), then the settings record, NDEF external type mui.fi:c. The fob takes
+// it only within 60 s of four clicks on its button, then rewrites the tag with the address alone.
+const TAG_BYTES = 864;   // the NDEF message must end by block 0x36: block 0x37 holds the fob's settings
+const DEFAULTS = { period: 60, hours: 8, trim: 0, plug: 12, cw: 0, hunt: 0 };
+const store = {
+  get: (k, d) => { try { const v = localStorage.getItem('dbfob.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem('dbfob.' + k, JSON.stringify(v)); } catch {} },
+};
+
+function crc16(b) {   // CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, no reflection ("123456789" gives 0x29B1)
+  let c = 0xffff;
+  for (const x of b) { c ^= x << 8; for (let i = 0; i < 8; i++) c = c & 0x8000 ? (c << 1 ^ 0x1021) & 0xffff : c << 1 & 0xffff; }
+  return c;
+}
+
+// the most samples a run may hold in the tag: the URL record's fixed part and the head leave the rest,
+// and in format G every 10 samples take 13 characters
+const maxSamples = () => Math.floor((TAG_BYTES - 4 - 1 - 7 - 1 - 'fob.mui.fi/#'.length - 12) * 10 / 13);
+const maxHours = period => Math.min(24, Math.floor(maxSamples() * period / 3600));
+
+// the 13-byte payload; flags bit 0: the time is valid, bit 1: the settings are valid
+function record(set, withTime, withSettings) {
+  const b = new Uint8Array(13), t = Math.round((Date.now() - EPOCH) / 1000);
+  b[0] = 1;
+  b[1] = (withTime ? 1 : 0) | (withSettings ? 2 : 0);
+  if (withTime) for (let i = 0; i < 4; i++) b[2 + i] = t >>> 8 * i & 255;
+  if (withSettings) {
+    b[6] = set.period / 10;
+    b[7] = Math.min(set.hours, maxHours(set.period));
+    b[8] = Math.round(set.trim * 10) & 255;
+    b[9] = set.plug;
+    b[10] = (set.cw ? 1 : 0) | (set.hunt ? 2 : 0);
+  }
+  const c = crc16(b.subarray(0, 11));
+  b[11] = c & 255; b[12] = c >> 8;
+  return b;
+}
+
+// bytes the message takes in the tag: TLV (4 with a 3-byte length) + terminator, a long URL record
+// (Chrome abbreviates https:// to one byte) and a short external record
+function messageBytes(url, withRecord) {
+  const u = new TextEncoder().encode(url.replace(/^https:\/\//, '')).length + 1;
+  return 4 + 1 + (2 + 4 + 1 + u) + (withRecord ? 3 + 'mui.fi:c'.length + 13 : 0);
+}
+
+function settingsPanel(run) {
+  if (!('NDEFReader' in window)) return null;   // iPhone, desktop: no Web NFC
+  const dev = new URLSearchParams(location.search).has('dev');
+  if (!dev && !(run && run.format === 'G')) return null;   // only fobs that write format G take the record
+  const d = document.createElement('details'); d.className = 'cfg';
+  const h = (tag, props, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+  d.append(h('summary', { textContent: 'Fob settings' }));
+  if (location.hash.length > 1) store.set('log', location.href);
+  const saved = Object.assign({}, DEFAULTS, store.get('set', {}));
+  if (run && !run.none) saved.period = run.period;   // the fob says its own period
+  const opt = (vals, cur, lab) => { const s = h('select', {}); for (const v of vals) s.append(h('option', { value: v, textContent: lab(v), selected: v == cur })); return s; };
+  const f = {
+    period: opt([10, 20, 30, 60, 120, 300, 600], saved.period, v => v < 60 ? v + ' s' : v / 60 + ' min'),
+    hours: opt([1, 2, 4, 6, 8, 10, 12, 16, 24], saved.hours, v => v + ' h'),
+    plug: opt([0, 5, 8, 10, 12, 15, 20, 25, 30], saved.plug, v => v + ' dB'),
+    cw: opt([0, 1], saved.cw, v => v ? 'C' : 'A'),
+    hunt: opt([0, 1], saved.hunt, v => v ? 'what the meter hears' : 'ultrasound'),
+    trim: h('input', { type: 'number', step: 0.1, min: -12.7, max: 12.7, value: saved.trim }),
+  };
+  const row = (text, input) => h('label', {}, h('span', { textContent: text }), input);
+  const form = h('div', {},
+    row('Sample period', f.period), row('Stops by itself after', f.hours),
+    row('Earplugs take off', f.plug), row('Weighting', f.cw), row('Hunter finds', f.hunt));
+  if (dev) form.append(row('Calibration trim, dB', f.trim));
+  const msg = h('p', { className: 'msg' });
+  const say = (text, cls = '') => { msg.textContent = text; msg.className = 'msg ' + cls; };
+  const read = () => ({ period: +f.period.value, hours: +f.hours.value, plug: +f.plug.value, cw: +f.cw.value,
+                        hunt: +f.hunt.value, trim: dev ? Math.max(-12.7, Math.min(12.7, +f.trim.value || 0)) : saved.trim });
+  const fit = () => {
+    const s = read(), m = maxHours(s.period);
+    say(s.hours > m ? `At ${s.period} s the tag holds ${m} h: the fob will stop after ${m} h.` : '');
+  };
+  f.period.onchange = f.hours.onchange = fit;
+  const log = store.get('log', null);
+  let busy = false;
+  async function write(records, what, after) {
+    if (busy) return;
+    busy = true;
+    const ctl = new AbortController();
+    try {
+      say(what);
+      await new NDEFReader().write({ records }, { overwrite: true, signal: ctl.signal });
+      after();
+    } catch (e) {
+      say(e.name === 'NotAllowedError' ? 'NFC is not allowed for this page: check the site settings.' : `Not written: ${e.message}`, 'bad');
+    } finally { busy = false; }
+  }
+  const go = (withSettings) => () => {
+    if (!log) return say('Tap the fob once first, so this page has its log to write back.', 'bad');
+    const rec = { recordType: 'mui.fi:c', data: record(read(), true, withSettings) };
+    const n = messageBytes(log, true);
+    if (n > TAG_BYTES) return say(`The log is too long to write with the settings (${n} of ${TAG_BYTES} bytes).`, 'bad');
+    write([{ recordType: 'url', data: log }, rec],
+      'Click the fob\'s button four times: its bar blinks yellow slowly. Then hold the phone on its tip.',
+      () => {
+        if (withSettings) store.set('set', read());
+        store.set('clock', Date.now());
+        say('Written. Take the phone away: the fob flashes green twice when it took the settings, red twice when not.', 'ok');
+      });
+  };
+  const setClock = h('button', { textContent: 'Set clock', onclick: go(false) });
+  const send = h('button', { textContent: 'Write settings', onclick: go(true) });
+  const restore = h('button', { textContent: 'Restore the log', onclick: () => {
+    if (!log) return say('No log saved on this phone.', 'bad');
+    write([{ recordType: 'url', data: log }], 'Hold the phone on the fob\'s tip.', () => say('The log is back on the tag.', 'ok'));
+  } });
+  if (run && run.running) {
+    setClock.disabled = send.disabled = true;
+    say('A run is going: the fob writes its tag every period, so settings wait until it ends.');
+  }
+  const set = store.get('clock', null);
+  const age = set ? Math.floor((Date.now() - set) / 86400000) : null;
+  d.append(form, h('div', {}, setClock, send, restore), msg,
+    h('p', { className: 'note', textContent: (age === null ? 'This phone has not set the fob\'s clock. '
+      : `This phone set the fob's clock ${age ? age + (age > 1 ? ' days' : ' day') + ' ago' : 'today'}. `) +
+      'The clock drifts by up to about 15 minutes a day, so set it again before a night that matters. ' +
+      'If the phone is pulled away during a write, the tag can lose the log: Restore the log puts it back.' }));
+  if (dev) d.append(h('button', { textContent: 'Read the tag', onclick: async () => {
+    const r = new NDEFReader(), ctl = new AbortController();
+    say('Hold the phone on the fob\'s tip.');
+    r.onreading = ev => {
+      ctl.abort();
+      say(ev.message.records.map((x, i) => `${i}: ${x.recordType} ${x.mediaType || ''} ${x.data ? x.data.byteLength : 0} bytes ` +
+        [...new Uint8Array(x.data ? x.data.buffer.slice(x.data.byteOffset, x.data.byteOffset + Math.min(x.data.byteLength, 16)) : [])]
+          .map(v => v.toString(16).padStart(2, '0')).join(' ')).join('\n') + `\nserial ${ev.serialNumber}`);
+    };
+    try { await r.scan({ signal: ctl.signal }); } catch (e) { say(`No scan: ${e.message}`, 'bad'); }
+  } }));
+  return d;
+}
+
+function show() {
+  const frag = decodeURIComponent(location.hash.slice(1)), run = frag ? decode(frag) : null;
+  render(run);
+  const p = settingsPanel(run);
+  if (p) document.getElementById('out').append(p);
 }
 addEventListener('hashchange', show);
 show();
