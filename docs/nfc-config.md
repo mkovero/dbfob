@@ -42,7 +42,7 @@ Chosen by the owner on 2026-12-17, over a PIN in the record or an HMAC-signed re
 
 - The fob acts on a settings record **only within 60 s of a gesture on its own button**. Outside the window, FD is not armed and a written record is never read. The next run or spot check rewrites the message without it.
 - So whoever changes the settings has the fob in hand. That is about what NFC range demands anyway, and there is no secret to store, leak or forget, and no crypto in the firmware.
-- **Gesture:** four clicks. Taken already: double click (spot check), triple click (the dose), long press (run), click and then hold 2 s (hunter). To confirm with the owner on the board.
+- **Gesture:** four clicks, confirmed by the owner on 2026-12-17. Taken already: double click (spot check), triple click (the dose), long press (run), click and then hold 2 s (hunter). The click counter (up to three now) has to count to four, so a triple click waits one more `CLICK_GAP_MS` (400 ms) before showing the dose.
 - **During the window** the fob stays awake at the meter's clock: it polls FD, blinks yellow slowly, and checks the button (a click closes the window early). That is a few mA for at most a minute.
 - **Not during a run:** four clicks during a run do nothing, or show red twice, so a run's tag writes cannot collide with the phone's.
 - **This makes the FD wake from Standby unnecessary:** an ordinary read tap never wakes the fob, so reading the log costs nothing.
