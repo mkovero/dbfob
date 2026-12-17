@@ -399,7 +399,9 @@ function settingsPanel(run) {
   const d = document.createElement('details'); d.className = 'cfg';
   const h = (tag, props, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
   d.append(h('summary', { textContent: 'Fob settings' }));
-  if (location.hash.length > 1) store.set('log', location.href);
+  // the address exactly as the fob writes it: tagmsg_parse looks for https://fob.mui.fi/# and keeps what
+  // follows, so not location.href, which carries ?dev or another host when the page is opened that way
+  if (location.hash.length > 1) store.set('log', 'https://fob.mui.fi/#' + location.hash.slice(1));
   const saved = Object.assign({}, DEFAULTS, store.get('set', {}));
   if (run && !run.none) saved.period = run.period;   // the fob says its own period
   const opt = (vals, cur, lab) => { const s = h('select', {}); for (const v of vals) s.append(h('option', { value: v, textContent: lab(v), selected: v == cur })); return s; };
