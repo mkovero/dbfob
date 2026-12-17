@@ -5,6 +5,12 @@
 
 static dsp_t D;
 
+#ifdef DSP_CWEIGHT
+void set_weight_c(int c) { dsp_weight_c = (uint8_t)c; }   // takes effect at the next dsp_reset
+// the weighted hunter's read: what run_sine accumulated, then the accumulators start again
+int32_t take(void) { return dsp_take_dbfs_q8(&D); }
+#endif
+
 // raw CIC outputs captured through DSP_TEST_HOOK
 static uint32_t *cap; static uint32_t cap_n, cap_max;
 void dsp_test_cic(uint32_t cic) { if (cap && cap_n < cap_max) cap[cap_n++] = cic; }

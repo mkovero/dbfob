@@ -16,3 +16,10 @@
 #define BQ_B2 387
 #define BQ_A1 5344
 #define BQ_A2 1576
+// C-weighting (DSP_CWEIGHT, B1): HP_P0 and HP_P1 only, then this biquad, also Q12.
+// Worst deviation from IEC 61672 C, 50 Hz - 8 kHz, after quantisation: 0.00 dB.
+#define CBQ_B0 5901
+#define CBQ_B1 5363
+#define CBQ_B2 390
+#define CBQ_A1 5765
+#define CBQ_A2 1780

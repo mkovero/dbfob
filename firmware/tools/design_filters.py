@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Design the A-weighting chain for dbfob and write ../src/filters.h.
+"""Design the A-weighting chain for dbfob (and B1's C-weighting) and write ../src/filters.h.
 
 Signal path (firmware/src/dsp.c):
   PDM 1.5 MHz -> CIC order 4, R=64 -> 23,437.5 S/s
@@ -30,6 +30,12 @@ def a_weight_db(f):
     return 20 * np.log10(ra) + 2.00
 
 
+def c_weight_db(f):
+    f = np.asarray(f, float)
+    rc = (12194.0**2 * f**2) / ((f**2 + 20.6**2) * (f**2 + 12194.0**2))
+    return 20 * np.log10(rc) + 0.06
+
+
 def cic_db(f):
     x = np.pi * np.asarray(f, float) / FS_IN
     return 20 * N * np.log10(np.abs(np.sin(R * x) / (R * np.sin(x))))
@@ -55,11 +61,11 @@ def chain_db(p_list, b, a, f):
     return 20 * np.log10(np.abs(h)) + cic_db(f)
 
 
-def design():
-    p = [np.exp(-2 * np.pi * fc / FS) for fc in POLES_HZ]
+def design(poles_hz=POLES_HZ, weight_db=a_weight_db):
+    p = [np.exp(-2 * np.pi * fc / FS) for fc in poles_hz]
     pq = [round(x * 2**Q) / 2**Q for x in p]
     f = np.geomspace(50, 10000, 400)
-    target = a_weight_db(f)
+    target = weight_db(f)
     base = chain_db(pq, [1, 0, 0], [0, 0], f)
     w = np.where(f <= 8000, 1.0, 0.3)          # fit hardest where club energy is
 
@@ -75,17 +81,30 @@ def design():
     return p, pq, bq, aq
 
 
-def main():
-    p, pq, bq, aq = design()
+# C-weighting (B1, DSP_CWEIGHT): the same first two sections (the 20.6 Hz pair), then its own
+# correction biquad for the 12,194 Hz pair, the CIC droop and the matched-z error.
+C_POLES_HZ = POLES_HZ[:2]
+
+
+def report(name, weight_db, pq, bq, aq):
     f = np.array([20, 31.5, 50, 63, 100, 125, 250, 500, 1000, 2000, 4000, 6300, 8000, 10000], float)
     got = chain_db(pq, bq, aq, f)
-    print(f"fs = {FS} S/s   Q{Q}")
-    print(" f/Hz    A(f)   chain   error")
+    print(f" f/Hz    {name}(f)   chain   error")
     worst = 0
-    for fi, g, t in zip(f, got, a_weight_db(f)):
+    for fi, g, t in zip(f, got, weight_db(f)):
         print(f"{fi:7.1f} {t:7.2f} {g:7.2f} {g - t:+6.2f}")
         if 50 <= fi <= 8000: worst = max(worst, abs(g - t))
     print(f"worst |error| 50 Hz - 8 kHz: {worst:.2f} dB")
+    return worst
+
+
+def main():
+    p, pq, bq, aq = design()
+    print(f"fs = {FS} S/s   Q{Q}")
+    worst = report('A', a_weight_db, pq, bq, aq)
+    _, cpq, cbq, caq = design(C_POLES_HZ, c_weight_db)
+    assert cpq == pq[:2]
+    worst_c = report('C', c_weight_db, cpq, cbq, caq)
     ints = lambda xs, q=Q: [int(round(x * 2**q)) for x in xs]
     hdr = os.path.join(HERE, '..', 'src', 'filters.h')
     with open(hdr, 'w') as fh:
@@ -107,10 +126,17 @@ def main():
 #define BQ_B2 {ints(bq, Q_BQ)[2]}
 #define BQ_A1 {ints(aq, Q_BQ)[0]}
 #define BQ_A2 {ints(aq, Q_BQ)[1]}
+// C-weighting (DSP_CWEIGHT, B1): HP_P0 and HP_P1 only, then this biquad, also Q{Q_BQ}.
+// Worst deviation from IEC 61672 C, 50 Hz - 8 kHz, after quantisation: {worst_c:.2f} dB.
+#define CBQ_B0 {ints(cbq, Q_BQ)[0]}
+#define CBQ_B1 {ints(cbq, Q_BQ)[1]}
+#define CBQ_B2 {ints(cbq, Q_BQ)[2]}
+#define CBQ_A1 {ints(caq, Q_BQ)[0]}
+#define CBQ_A2 {ints(caq, Q_BQ)[1]}
 """)
     print('wrote', os.path.normpath(hdr))
     write_cic_tables()
-    return worst
+    return max(worst, worst_c)
 
 
 def write_cic_tables():

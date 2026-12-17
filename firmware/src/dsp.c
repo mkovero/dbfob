@@ -20,11 +20,18 @@
 // tables are generated (const, in flash) by tools/design_filters.py.
 #include "cic_tables.h"
 
+#ifdef DSP_CWEIGHT
+volatile uint8_t dsp_weight_c;
+#endif
+
 void dsp_reset(dsp_t *d, uint32_t skip_samples)
 {
 	uint8_t *p = (uint8_t *)d;
 	for (uint32_t k = 0; k < sizeof(*d); k++) p[k] = 0;
 	d->skip = skip_samples;
+#ifdef DSP_CWEIGHT
+	d->cw = dsp_weight_c;
+#endif
 }
 
 // One first-order high-pass section: zero at DC, pole P (Q13), as y = y1 + (x - x1) - y1 (1 - P):
@@ -103,15 +110,25 @@ static inline void sample(dsp_t *d, uint32_t cic)
 #endif
 	HP(0, HP_P0);
 	HP(1, HP_P1);
-	HP(2, HP_P2);
-	HP(3, HP_P3);
 	// Correction biquad, direct form I, Q12. Products can exceed 31 bits, but the true result
 	// (y << BQ_Q, |y| < 2^19) fits: unsigned wrap-around makes the intermediate overflow harmless.
 	// A plain shift here, no error feedback: its poles sit near z = -0.86, where feedback's noise
 	// zero at DC doubles the noise instead, and it held a +-1 LSB Nyquist limit cycle on constant
 	// input. The shift's bias is only -0.2 LSB through this section.
-	uint32_t acc = (uint32_t)x * BQ_B0 + (uint32_t)d->bx1 * BQ_B1 + (uint32_t)d->bx2 * BQ_B2
-	             - (uint32_t)d->by1 * BQ_A1 - (uint32_t)d->by2 * BQ_A2;
+	uint32_t acc;
+#ifdef DSP_CWEIGHT
+	// C: no 107.7 and 737.9 Hz sections, and its own biquad (DC gain about 1, so the same headroom)
+	if (d->cw)
+		acc = (uint32_t)x * CBQ_B0 + (uint32_t)d->bx1 * CBQ_B1 + (uint32_t)d->bx2 * CBQ_B2
+		    - (uint32_t)d->by1 * CBQ_A1 - (uint32_t)d->by2 * CBQ_A2;
+	else
+#endif
+	{
+		HP(2, HP_P2);
+		HP(3, HP_P3);
+		acc = (uint32_t)x * BQ_B0 + (uint32_t)d->bx1 * BQ_B1 + (uint32_t)d->bx2 * BQ_B2
+		    - (uint32_t)d->by1 * BQ_A1 - (uint32_t)d->by2 * BQ_A2;
+	}
 	int32_t y = (int32_t)acc >> BQ_Q;
 	d->bx2 = d->bx1; d->bx1 = x;
 	d->by2 = d->by1; d->by1 = y;
@@ -273,6 +290,15 @@ int32_t dsp_level_dbfs_q8(const dsp_t *d)
 	if (!d->n) return INT32_MIN;
 	return dsp_ms_dbfs_q8(dsp_mean_square(d));
 }
+
+#ifdef DSP_CWEIGHT
+int32_t dsp_take_dbfs_q8(dsp_t *d)
+{
+	int32_t db = dsp_level_dbfs_q8(d);
+	d->n = 0; d->energy = 0; d->peak = 0;
+	return db;
+}
+#endif
 
 #ifdef DSP_DIAG
 int32_t dsp_diag_dbfs_q8(const dsp_t *d, int which)

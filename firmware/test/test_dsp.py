@@ -9,6 +9,8 @@
 3. Frequency response: sines from a simulated PDM mic (2nd-order sigma-delta at 1.5 MHz)
    through the whole chain, against IEC 61672 A-weighting.
 4. Linearity over 60 dB at 1 kHz, and headroom at -3 dBFS at 50 Hz and 3 kHz (no wrap-around).
+5. B1's C-weighting (DSP_CWEIGHT): against IEC 61672 C, its headroom, and the A path unchanged
+   in that build.
 Exits nonzero on any failure.
 """
 import ctypes, math, os, subprocess, sys, tempfile
@@ -17,7 +19,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, '..', 'src')
 sys.path.insert(0, os.path.join(HERE, '..', 'tools'))
-from design_filters import a_weight_db
+from design_filters import a_weight_db, c_weight_db
 
 fails = []
 
@@ -124,6 +126,8 @@ def main():
 
     diag_tests()
 
+    cweight_tests()
+
     print('\nFAILED: ' + ', '.join(fails) if fails else '\nall passed')
     return 1 if fails else 0
 
@@ -163,6 +167,41 @@ def precision_tests(lib):
     for c in (0, 1, -1, 12345, -100000):           # idle and DC: no stuck limit cycle
         lv = lib.run_const(c, 1_000_000, skip) / 256
         check(f'constant input {c}, 1 M samples', lv < -110, f'{lv:.1f} dBFS')
+
+
+def cweight_tests():
+    """B1's build with DSP_CWEIGHT: C against IEC 61672, A still as before."""
+    lib = build(['-DDSP_CIC_2STAGE', '-DDSP_CWEIGHT'])
+    lib.set_weight_c.argtypes = [ctypes.c_int]
+    peak, pcm = ctypes.c_int32(), ctypes.c_int32()
+    level = lambda f, amp: lib.run_sine(f, amp, 0.6, 4000, ctypes.byref(peak), ctypes.byref(pcm)) / 256
+    amp = 0.25
+    for name, wdb, c in (('A', a_weight_db, 0), ('C', c_weight_db, 1)):
+        lib.set_weight_c(c)
+        print(f'\n  {name} (DSP_CWEIGHT)  f/Hz   expect    got    err')
+        worst_mid = worst_edge = 0
+        for f in [31.5, 50, 63, 100, 200, 500, 1000, 2000, 3150, 4000, 6300, 8000, 10000]:
+            exp = 20 * math.log10(amp) + float(wdb(f))
+            e = level(f, amp) - exp
+            print(f'{f:7.1f} {exp:7.2f} {exp + e:7.2f} {e:+6.2f}')
+            if 50 <= f <= 8000: worst_mid = max(worst_mid, abs(e))
+            else: worst_edge = max(worst_edge, abs(e))
+        check(f'{name}-weighting with DSP_CWEIGHT 50 Hz - 8 kHz', worst_mid < 0.5, f'worst {worst_mid:.2f} dB')
+        check(f'{name}-weighting with DSP_CWEIGHT 31.5 Hz and 10 kHz', worst_edge < 1.0, f'worst {worst_edge:.2f} dB')
+    lib.set_weight_c(1)
+    for f in (31.5, 50, 3000):
+        a = 10 ** (-3 / 20)
+        e = level(f, a) - (-3 + float(c_weight_db(f)))
+        check(f'C headroom -3 dBFS {f} Hz', abs(e) < 0.5 and peak.value < 524288,
+              f'err {e:+.2f} dB, peak |y| {peak.value} (< 524288)')
+    lin = [level(1000, 10 ** (db / 20)) - db for db in (-60, -40, -20)]
+    check('C linearity -60..-20 dBFS at 1 kHz', max(map(abs, lin)) < 0.3, ' '.join(f'{x:+.2f}' for x in lin))
+    floor = level(1000, 0.0)
+    check('C silence floor', floor < -110, f'{floor:.1f} dBFS')
+    lib.take.restype = ctypes.c_int32
+    lv = level(1000, amp)
+    t1, t2 = lib.take() / 256, lib.take()
+    check('dsp_take_dbfs_q8', abs(t1 - lv) < 0.01 and t2 == -2**31, f'{t1:.2f} = {lv:.2f} dBFS, then nothing')
 
 
 def diag_tests():

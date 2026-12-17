@@ -79,6 +79,7 @@ These were added to the plan on 2026-12-13, at the owner's request.
   - `tools/design_filters.py` would make the second table.
   - `dsp.c` picks the table at the start of a measurement.
   - Check it on the host the way A was checked.
+  - **Done 2026-12-17**, behind `DSP_CWEIGHT` (B1 only; rev A's binary is unchanged): `CBQ_*` in `filters.h`, `dsp_weight_c` read at `dsp_reset`, and `test_dsp.py` checks C against IEC 61672 to 0.02 dB from 50 Hz to 8 kHz. For the weighted hunter, `dsp_take_dbfs_q8` reads the level so far and starts again with the filters still running.
 - **The weighting applies to the spot check and the dosimeter alike.** The address must say which was used: format `G` gets one more digit (`A` for A, `B` for C), and the page labels its levels dBA or dBC.
   - With C, the run's "dose" is not the regulation dose, which is defined in A-weighted level. The page should show C runs as level only, or mark their dose as not comparable.
   - C is the useful one for bass-heavy noise (clubs, engines), where A plays down what the ear still takes.

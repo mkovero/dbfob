@@ -21,6 +21,9 @@ typedef struct {
 	// A-weighting: four first-order high-pass sections, then one correction biquad
 	int32_t hx[4], hy[4], he[4];  // he: fed-back quantisation remainders (dsp.c)
 	int32_t bx1, bx2, by1, by2;
+#ifdef DSP_CWEIGHT
+	uint8_t cw;                   // C-weighting for this measurement: dsp_weight_c at dsp_reset
+#endif
 	// results
 	uint32_t skip;                // output samples still to discard (mic start-up, filter settling)
 	uint32_t n;                   // samples accumulated
@@ -49,6 +52,12 @@ typedef struct {
 #define DSP_MS_FRAC 8             // fraction bits of the mean square in the level calculation
 
 void dsp_reset(dsp_t *d, uint32_t skip_samples);
+#ifdef DSP_CWEIGHT
+// B1: the weighting of the measurements that start from now on (dsp_reset takes it): 0 A, 1 C.
+// C keeps the two 20.6 Hz high-pass sections and swaps the correction biquad (filters.h).
+// A measurement keeps the weighting it started with, so this may change at any time.
+extern volatile uint8_t dsp_weight_c;
+#endif
 // Feed PDM bytes, MSB first in time. Any length; state carries across calls.
 void dsp_feed(dsp_t *d, const uint8_t *buf, uint32_t len);
 #ifdef DSP_FEAT
@@ -69,6 +78,13 @@ int32_t dsp_level_dbfs_q8(const dsp_t *d);
 #define DSP_MS_FS (1ULL << (35 + DSP_MS_FRAC))   // a full-scale sine's mean square
 uint64_t dsp_mean_square(const dsp_t *d);
 int32_t dsp_ms_dbfs_q8(uint64_t ms);
+
+#ifdef DSP_CWEIGHT
+// B1's weighted hunter: the level of what was accumulated since the last call (or dsp_reset), in
+// dBFS Q8 (INT32_MIN if nothing), then the accumulators (n, energy, peak) start again while the
+// filters keep running. Call it with the DMA interrupt masked, or from the interrupt itself.
+int32_t dsp_take_dbfs_q8(dsp_t *d);
+#endif
 
 #ifdef DSP_DIAG
 enum { DSP_DIAG_LP8, DSP_DIAG_LP2, DSP_DIAG_Z };
