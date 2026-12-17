@@ -239,7 +239,9 @@ To check on the first run (all marked `BRINGUP` in `b1/dbfob_b1.c`): which clock
 ## Not done yet
 
 - **Key rattle filter (B1): off by default (2026-12-17).** Built, tested on the bench and in two commutes; the keys add about 1 dB to a commute and the pocket up to 5, so it stays out (`RATTLE=1` to try it).
-- Die temperature against a thermometer (one-point factory calibration, read 27–28 °C on a bench at room temperature).
+- Die temperature against a thermometer (one-point factory calibration, read 27–28 °C on a bench at room temperature; 12 °C in a backpack outdoors).
+- Calibration with the mic foam fitted: board 3 read about 5 dB over the owner's meter in the tape test (77 against 72 dBA slow), but the spot checks of board 3 and #2 matched it closely at the start of the two-fob runs.
+- Board #2 still runs 88dcd00 (rattle filter on, `_` misread in the spot's "when"); reflash it with main. Board 3 is on main (2026-12-18).
 - Storing calibration constants in flash, instead of setting them at compile time.
 - Pocket (occlusion) detection.
 - A clip heuristic beyond the PCM-peak flag, which is not validated as a safeguard.
