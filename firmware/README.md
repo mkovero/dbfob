@@ -192,7 +192,7 @@ What had to change from rev A:
   - **Host test:** [test/test_tagmsg.py](test/test_tagmsg.py), with the page's test vector.
   - **To try on board 1:**
     - Standby current with the clock running (fixed µA range).
-    - What Chrome on the Galaxy S22 writes (the window's `cfg: message …` and `cfg: record …` lines with `PRINTF=debug`).
+    - What Chrome on the Galaxy S22 writes: in the window the fob prints the tag's blocks as the phone left them (`cfg: block …`), then `cfg: message …` and `cfg: record …` (UART, or `PRINTF=debug`).
     - Four clicks by feel.
     - The clock against a phone over a night.
 - **Key rattle (2026-12-14).** On a keyring the keys hit the case next to the mic. Two changes, neither tried on a board yet (the bench was off):

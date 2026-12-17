@@ -1835,6 +1835,16 @@ static int cfg_from_tag(uint32_t t_gone)
 	tagmsg_t t;
 	if (!tag_read_msg()) { printf("cfg: tag read failed\n"); return -1; }
 	int whole = tagmsg_parse(cfg_msg, TAGMSG_MAX, TAG_URL, &t);
+	// The bytes as the phone left them, block by block up to the first all-zero one: what Chrome
+	// writes (docs/nfc-config.md, open item 2)
+	for (int b = 0; b < TAG_MSG_BLOCKS; b++) {
+		uint8_t any = 0;
+		for (int i = 0; i < 16; i++) any |= cfg_msg[16 * b + i];
+		if (!any) break;
+		printf("cfg: block %02x", 1 + b);
+		for (int i = 0; i < 16; i++) printf(" %02x", cfg_msg[16 * b + i]);
+		printf("\n");
+	}
 	printf("cfg: message whole=%d hash_at=%ld hash_n=%lu cfg_at=%ld\n", whole, (long)t.hash_at, (unsigned long)t.hash_n, (long)t.cfg_at);
 	if (!whole) return -1;                                    // cut short, or not NDEF: leave it be
 	int res = -1;
