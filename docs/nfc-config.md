@@ -22,17 +22,34 @@ Web NFC writes whole NDEF messages only. It cannot reach the NT3H2111's SRAM or 
 2. The page first stores its own address, which is the whole log, in `localStorage`. Then it calls `NDEFReader.write()` with two records:
    1. the URL record, byte for byte the address the page was opened with, so a tap still opens the page and the log survives;
    2. the settings record (below).
-3. The user holds the phone on the tip. The tag runs from the field (its supply from PB14 is off) and takes the write.
-4. The phone's field pulls FD low. That wakes the fob from Standby through EXTI line 0, which `firmware/b1-fd` showed works at no extra Standby current. The fob waits for FD to go high again (the phone has gone), giving up after 10 s. Then it powers the tag and reads the message (872 bytes, 55 blocks over I²C).
-5. With no settings record, it is an ordinary read tap: back to Standby. That costs a few milliseconds per tap, plus the wait for the phone to leave.
+3. The page asks the user to open the fob's **write window** (below): four clicks, after which the bar blinks yellow slowly for up to 60 s. Then the user holds the phone on the tip. The tag runs from the field (its supply from PB14 is off) and takes the write.
+4. The phone's field pulls FD low; the fob, awake in its window, polls PB0. It waits for FD to go high again (the phone has gone). Then it powers the tag and reads the message (872 bytes, 55 blocks over I²C).
+5. With no settings record (an ordinary read tap during the window), it keeps waiting until the window ends.
 6. With a settings record, the fob checks the version and the CRC and applies the record. It then **rewrites the message in its own layout**: the URL record alone, at the fixed offsets `tag_put` relies on. It flashes the result:
    - green twice: applied;
    - red twice: rejected (bad CRC, unknown version, out of range, or a run going).
+
+   The window then closes and the fob goes back to Standby.
 7. On the next tap the page sees the new period, and the start time once a run has started.
 
 A write cut short by pulling the phone away can garble the log: Chrome rewrites the message from its start. The page holds the copy from step 2 and offers **Restore the log**, which writes the URL record back alone.
 
 The page cannot confirm that the fob applied the record without another tap, so the LEDs are the confirmation. The fob is in the hand at that moment anyway.
+
+## The write window: the button is the password
+
+Chosen by the owner on 2026-12-17, over a PIN in the record or an HMAC-signed record. The NT3H2111's own password can't be used, because Web NFC cannot send it (`PWD_AUTH`).
+
+- The fob acts on a settings record **only within 60 s of a gesture on its own button**. Outside the window, FD is not armed and a written record is never read. The next run or spot check rewrites the message without it.
+- So whoever changes the settings has the fob in hand. That is about what NFC range demands anyway, and there is no secret to store, leak or forget, and no crypto in the firmware.
+- **Gesture:** four clicks. Taken already: double click (spot check), triple click (the dose), long press (run), click and then hold 2 s (hunter). To confirm with the owner on the board.
+- **During the window** the fob stays awake at the meter's clock: it polls FD, blinks yellow slowly, and checks the button (a click closes the window early). That is a few mA for at most a minute.
+- **Not during a run:** four clicks during a run do nothing, or show red twice, so a run's tag writes cannot collide with the phone's.
+- **This makes the FD wake from Standby unnecessary:** an ordinary read tap never wakes the fob, so reading the log costs nothing.
+
+### Maybe also: lock the tag outside the window
+
+Any NFC app can overwrite or wipe the log today. If the NT3H2111 lets the I²C side switch its RF write protection on and off (`AUTH0` and `NFC_PROT` in the configuration registers), the fob could keep the user memory read-only to phones except during the window. That would protect the log as well as the settings. **Not checked:** the datasheet has to confirm that I²C can change these registers at run time, and what a phone sees when a write is refused. Without that, the window alone still protects the settings.
 
 ## The settings record
 
@@ -105,15 +122,15 @@ The catch: it only works for a tap during the run, not for a log read the next d
 
 ## The cost
 
-- **Firmware:** the FD wake in `standby()`, the read-parse-rewrite of the message, block 0x37, the settings in RAM instead of `#define`s, the RTC changes, a second weighting table and the weighted hunter. My guess is 1.5–2 KB, against about 34 KB free (30,356 of 65,536).
+- **Firmware:** the write window (gesture, FD polling, timeout), the read-parse-rewrite of the message, block 0x37, the settings in RAM instead of `#define`s, the RTC changes, a second weighting table and the weighted hunter. My guess is 1.5–2 KB, against about 34 KB free (30,356 of 65,536).
 - **The page:** Web NFC write, a settings form, the `localStorage` copy and restore, and the clock axis. This is most of the work, as it was for the camera readout.
-- **Current:** a few ms awake per tap; the LSI in Standby (to measure).
+- **Current:** a few mA for at most a minute per settings change; nothing for read taps; the LSI in Standby (to measure).
 
 ## Open, to try on board 1 in this order
 
 1. Standby current with the LSI and the RTC running, on a fixed µA range.
 2. What Chrome actually writes. Write the two records from a test page on the Galaxy S22, then dump the tag over USART. Does it abbreviate `https://` (prefix byte 4)? Long record form? This decides whether the rewrite in step 6 moves the log or only fixes the header and the terminator.
-3. The FD wake path in the dosimeter firmware: does a read-only tap cost what is expected, and does the button still wake during the 10 s wait?
+3. The write window: the four-click gesture, FD polling while awake, the timeout. Then, from the NT3H2111 datasheet: can I²C toggle the RF write protection at run time (the optional lock)?
 4. The settings record end to end, then the clock and format `E`.
 5. The per-sample length update (the cheaper clock), which is independent of the rest.
 6. C weighting: the filter table and a host check, then the weighting digit on the page, then the weighted hunter.
