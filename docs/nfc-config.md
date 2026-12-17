@@ -1,6 +1,6 @@
 # Settings and the clock from the phone, over NFC
 
-**Parked (2026-12-13), by the owner's choice:** a plan for later, not current work. A sketch, written 2026-12-13. Nothing here is built. This covers B1's firmware and the page; the hardware stays as it is.
+**In progress since 2026-12-17** (parked 2026-12-13 to 12-17). The page side is in `docs/index.html`: it decodes format `G` and has the Fob settings panel, shown with `?dev` or for a fob that writes `G`. The firmware side is being written. This covers B1's firmware and the page; the hardware stays as it is.
 
 The fob sends data out already: the tag hands a phone `https://fob.mui.fi/#…` and the page draws the run. This sketch adds the other direction, kept small. The page writes one short record to the tag. The fob reads it when the phone has gone, applies it and flashes the LEDs. The record does two things:
 
@@ -23,7 +23,7 @@ Web NFC writes whole NDEF messages only. It cannot reach the NT3H2111's SRAM or 
    1. the URL record, byte for byte the address the page was opened with, so a tap still opens the page and the log survives;
    2. the settings record (below).
 3. The page asks the user to open the fob's **write window** (below): four clicks, after which the bar blinks yellow slowly for up to 60 s. Then the user holds the phone on the tip. The tag runs from the field (its supply from PB14 is off) and takes the write.
-4. The phone's field pulls FD low; the fob, awake in its window, polls PB0. It waits for FD to go high again (the phone has gone). Then it powers the tag and reads the message (872 bytes, 55 blocks over I²C).
+4. The phone's field pulls FD low; the fob, awake in its window, polls PB0. It waits for FD to go high again (the phone has gone). Then it powers the tag and reads the message (up to 864 bytes, 54 blocks over I²C).
 5. With no settings record (an ordinary read tap during the window), it keeps waiting until the window ends.
 6. With a settings record, the fob checks the version and the CRC and applies the record. It then **rewrites the message in its own layout**: the URL record alone, at the fixed offsets `tag_put` relies on. It flashes the result:
    - green twice: applied;
@@ -69,7 +69,7 @@ NDEF external type `mui.fi:c` (TNF 4), short record, a 13-byte payload. 3 bytes 
 
 The time-only write (flags = 1) is the common one: **Set clock** on the page.
 
-The tag holds 872 bytes, so the page and the fob both refuse a period and an auto-off that would not fit in it. At one sample, plus 2 digits per 10 samples, that means hours × 3600 / period × 1.2 ≤ about 800 (with format `E` it is a few characters less). So 8 h needs a period of 60 s or more, and at 10 s the limit is about 2 h. The fob clamps the auto-off rather than rejecting the record, and says so in its `printf` line.
+The message may take 864 bytes (block 0x37 holds the settings, below), so the page and the fob both limit a period and an auto-off that would not fit in it. In format `G` every 10 samples take 13 characters, and the head and the URL record leave about 830 characters: hours × 3600 / period × 1.3 ≤ about 830, about 636 samples. So 8 h needs a period of 60 s or more, and at 10 s the limit is under 2 h. While writing, the page also needs room for the 24-byte record next to the log, and refuses the write when the two do not fit. The fob clamps the auto-off rather than rejecting the record, and says so in its `printf` line.
 
 ### Weighting and the hunter
 
@@ -79,7 +79,7 @@ These were added to the plan on 2026-12-13, at the owner's request.
   - `tools/design_filters.py` would make the second table.
   - `dsp.c` picks the table at the start of a measurement.
   - Check it on the host the way A was checked.
-- **The weighting applies to the spot check and the dosimeter alike.** The address must say which was used: format `E` gets one more digit (A or C), and the page labels its levels dBA or dBC.
+- **The weighting applies to the spot check and the dosimeter alike.** The address must say which was used: format `G` gets one more digit (`A` for A, `B` for C), and the page labels its levels dBA or dBC.
   - With C, the run's "dose" is not the regulation dose, which is defined in A-weighted level. The page should show C runs as level only, or mark their dose as not comparable.
   - C is the useful one for bass-heavy noise (clubs, engines), where A plays down what the ear still takes.
 - **The weighted hunter** finds audible sources: the bar follows the meter's weighted level (A or C as set) with the same baseline, 3 dB per LED and 0.4 s smoothing as the ultrasound hunter. It runs at the meter's 1.5 MHz clock instead of 4.5 MHz, so it draws less. The ultrasound hunter stays the default.
@@ -93,7 +93,7 @@ There is no room in the backup registers: `DATAR1`–`DATAR10` all hold the dose
 
 - It survives a cell change, unlike the backup registers.
 - The fob reads it at every wake that measures: the tag is powered for the run anyway, and the spot check adds one 16-byte read (a few ms at the current bit-banged speed).
-- It costs 16 bytes of log: `TAG_MAX_SAMPLES` loses 16 samples, 841 → 825.
+- It costs 8 bytes of log: the capability container says 872 bytes today and becomes 864 (`0x6C`).
 - A blank or bad block means the compiled-in defaults, so a fob fresh from `make flash` behaves as now.
 
 The compile-time `#error` checks on `DOSE_PERIOD_S` become range checks on the record. The period digit in the address already exists, so the page reads a changed period without any change to the format.
@@ -106,7 +106,7 @@ Today the RTC runs only during a run. `rtc_start` sets its prescaler from the LS
 - **The RTC keeps running in Standby** after the clock is set: `rtc_stop` leaves it on if the clock is set.
   - The 2026-12-05 bench run showed that the LSI and the RTC alarm work in Standby. Their current was below the resolution of the 100 mA range, so it still has to be measured on a fixed µA range (the meter's autorange resets the fob on wake).
 - **A run's start** is the counter at the long press. It is kept in RAM, which is safe because a run no longer passes through Standby, and the run's time is counted from it. `rtc_start` then only re-measures the LSI and rewrites the prescaler, without touching the counter.
-- **The address gets the start:** a format `E`, which is `D` plus, after the spot, one digit for the weighting (A or C) and 4 base64url digits of minutes since 2026-01-01 UTC (2²⁴ minutes is 31 years). `....` means the clock was not set. The page puts clock times on the x axis in the phone's own time zone and keeps reading `A` to `D`.
+- **The address gets the start:** a format `G` (`E` and `F` were taken by the rattle digit and the spot's temperature), which is `F` plus, after the spot's 4 digits, one digit for the weighting (`A` for A, `B` for C) and 4 base64url digits of minutes since 2026-01-01 UTC, most significant first (2²⁴ minutes is 31 years). `....` means the clock was not set. The head is 12 characters; the samples and their groups of 13 are as in `F`. The page puts clock times on the x axis in the phone's own time zone and keeps reading `A` to `F`.
 
 Accuracy:
 
@@ -131,6 +131,6 @@ The catch: it only works for a tap during the run, not for a log read the next d
 1. Standby current with the LSI and the RTC running, on a fixed µA range.
 2. What Chrome actually writes. Write the two records from a test page on the Galaxy S22, then dump the tag over USART. Does it abbreviate `https://` (prefix byte 4)? Long record form? This decides whether the rewrite in step 6 moves the log or only fixes the header and the terminator.
 3. The write window: the four-click gesture, FD polling while awake, the timeout. Then, from the NT3H2111 datasheet: can I²C toggle the RF write protection at run time (the optional lock)?
-4. The settings record end to end, then the clock and format `E`.
+4. The settings record end to end, then the clock and format `G`.
 5. The per-sample length update (the cheaper clock), which is independent of the rest.
 6. C weighting: the filter table and a host check, then the weighting digit on the page, then the weighted hunter.
