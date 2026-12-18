@@ -385,11 +385,13 @@ function record(set, withTime, withSettings) {
   return b;
 }
 
-// bytes the message takes in the tag: TLV (4 with a 3-byte length) + terminator, a long URL record
-// (Chrome abbreviates https:// to one byte) and a short external record
+// bytes the message takes in the tag, as Chrome writes it (seen on board 1, 2026-12-18): the URL
+// record with https:// as prefix 04, short form under 256 bytes of payload, else long; the
+// settings record short; the TLV's length in 1 byte under 255, else 3; then FE
 function messageBytes(url, withRecord) {
   const u = new TextEncoder().encode(url.replace(/^https:\/\//, '')).length + 1;
-  return 4 + 1 + (2 + 4 + 1 + u) + (withRecord ? 3 + 'mui.fi:c'.length + 13 : 0);
+  const msg = (u < 256 ? 3 : 6) + 1 + u + (withRecord ? 3 + 'mui.fi:c'.length + 13 : 0);
+  return (msg < 255 ? 2 : 4) + msg + 1;
 }
 
 function settingsPanel(run) {
