@@ -2191,8 +2191,8 @@ int main(void)
 		if (!pressed()) continue;                             // a bounce
 		int ev = button_event();
 		s = supply_mv();
-		printf("button ev=%d ms=%u/%u/%u/%u/%u cell=%lu\n", ev, btn_ms[0], btn_ms[1], btn_ms[2], btn_ms[3],
-		       btn_ms[4], (unsigned long)s.cell);
+		printf("button ev=%d ms=%u/%u/%u/%u/%u/%u/%u cell=%lu\n", ev, btn_ms[0], btn_ms[1], btn_ms[2], btn_ms[3],
+		       btn_ms[4], btn_ms[5], btn_ms[6], (unsigned long)s.cell);
 		switch (ev) {
 #ifdef ULTRA_RAW
 		case EV_DOUBLE: ultra_set(); break;
