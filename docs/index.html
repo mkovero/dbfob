@@ -94,6 +94,10 @@
 //       Format E: as D, with a third digit after every 10: the level of those 10 before the
 //       fob's key-rattle filter, coded as a sample (keys knocking on the case taken out).
 //       Format F: as E, with a fourth spot digit: the fob's temperature then (0 = none, else n - 30 C).
+//       Format H (since 2026-12-18): as G, with the mic's whole range. The spot takes 5 digits: its
+//       level in two (12 bits: 0 none, 1..4094 = n/2 dB, 4095 = the mic overloaded), then when (2)
+//       and the temperature; so the weighting is at 8, the start at 9..12, the samples from 13.
+//       Samples and the raw-level extra: 1..62 = 36.5 + 1.5 n dB, 63 = 130 or more.
 //       Format G: as F, then the weighting and 4 digits: the run's start in minutes since 2026-01-01
 //       00:00 UTC, most significant first ('....' = the fob's clock was not set). Weighting digit v:
 //       bit 0 the run's (1 = C; with no run, the spot's), bit 1 set when the spot's differs from the
@@ -106,45 +110,54 @@ const BANDS = [[83, 'green'], [90, 'yellow'], [96, 'orange'], [Infinity, 'red']]
 const EPOCH = Date.UTC(2026, 0, 1);   // the fob's clock: seconds (record) or minutes (format G) since then
 
 function decode(frag) {
-  const f = frag[0], head = f === 'A' ? 3 : f === 'F' ? 7 : f === 'G' ? 12 : 6;
-  if (frag.length < head || !'ABCDEFG'.includes(f)) return null;
+  const f = frag[0];
+  if (!'ABCDEFGH'.includes(f)) return null;
+  // H: the mic's whole range. Samples 1..62 = 36.5 + 1.5 n dB, 63 = 130 or more; its spot level in two
+  // digits, 12 bits of half dB. Before H: samples 37 + n dB, 63 = 100 or more; the spot level one digit.
+  const H = f === 'H', top = H ? 130 : 100, smp = v => v === 0 ? null : v === 63 ? top : H ? 36.5 + 1.5 * v : 37 + v;
+  const spotN = f === 'A' ? 0 : H ? 5 : 'FG'.includes(f) ? 4 : 3, wgt = 'GH'.includes(f);
+  const head = 3 + spotN + (wgt ? 5 : 0);
+  if (frag.length < head) return null;
   const p = ABC.indexOf(frag[1]), e = ABC.indexOf(frag[2]);
   if (p < 1 || e < 0) return null;
   let spot = null;
-  if (f !== 'A') {
-    const [v, hi, lo] = [...frag.slice(3, 6)].map(c => ABC.indexOf(c));
-    if (v >= 0 && hi >= 0 && lo >= 0) {
-      const at = (hi * 64 + lo) & 2047;
-      const t = 'FG'.includes(f) ? ABC.indexOf(frag[6]) : 0;
-      spot = { level: v === 0 ? null : 37 + v, at: at === 2047 ? null : at, fresh: 'CDEFG'.includes(f) && hi < 32,
-               temp: t > 0 ? t - 30 : null };
+  if (spotN) {
+    const d = [...frag.slice(3, 3 + spotN)].map(c => ABC.indexOf(c)), w0 = H ? 2 : 1;
+    if (d.every(v => v >= 0)) {
+      const hi = d[w0], at = (hi * 64 + d[w0 + 1]) & 2047, t = spotN > w0 + 2 ? d[w0 + 2] : 0;
+      let level, over = false;
+      if (H) { const q = d[0] * 64 + d[1]; over = q === 4095; level = q === 0 ? null : over ? top : q / 2; }
+      else level = smp(d[0]);
+      spot = { level, over, at: at === 2047 ? null : at, fresh: f !== 'B' && hi < 32, temp: t > 0 ? t - 30 : null };
     }
   }
-  // extras: { at: samples before, cell V, temp C, raw: the level before the rattle filter (E) }
+  // G and H: the weighting digit (bit 0 the run's, with no run the spot's; bit 1 the spot's differs)
+  // and the run's start in minutes since EPOCH
   let cw = false, start = null;
-  if (f === 'G') {
-    const w = ABC.indexOf(frag[7]) & 3;
+  if (wgt) {
+    const w = ABC.indexOf(frag[3 + spotN]) & 3;
     cw = !!(w & 1);
     if (spot) spot.cw = !!((w & 1) ^ (w >> 1));
-    const m = [...frag.slice(8, 12)].map(c => ABC.indexOf(c));
+    const m = [...frag.slice(4 + spotN, 8 + spotN)].map(c => ABC.indexOf(c));
     if (m.every(d => d >= 0)) start = EPOCH + 60000 * m.reduce((a, d) => a * 64 + d, 0);
   }
-  const levels = [], extras = [], body = frag.slice(head), g = 'EFG'.includes(f) ? 13 : 12;
+  // extras: { at: samples before, cell V, temp C, raw: the level before the rattle filter (E on) }
+  const levels = [], extras = [], body = frag.slice(head), g = 'EFGH'.includes(f) ? 13 : 12;
   for (let i = 0; i < body.length; i++) {
     const v = ABC.indexOf(body[i]);
     if (v < 0) break;
-    if ('DEFG'.includes(f) && i % g >= 10) {
+    if ('DEFGH'.includes(f) && i % g >= 10) {
       if (i % g === g - 1) {
         const c = ABC.indexOf(body[i - g + 11]), t = ABC.indexOf(body[i - g + 12]);
         extras.push({ at: levels.length, cell: c ? (700 + 20 * c) / 1000 : null, temp: t ? t - 30 : null,
-                      raw: 'EFG'.includes(f) ? (v ? 37 + v : null) : undefined });
+                      raw: g === 13 ? smp(v) : undefined });
       }
       continue;
     }
-    levels.push(v === 0 ? null : 37 + v);
+    levels.push(smp(v));
   }
   return { period: p * 10, end: ENDS[e] || 'ended', running: e === 0, none: e === 4, spot, levels, extras,
-           continuous: 'DEFG'.includes(f), cw, start, format: f };
+           continuous: 'DEFGH'.includes(f), cw, start, format: f, top, fine: H };
 }
 
 function stats(run) {
@@ -154,7 +167,7 @@ function stats(run) {
   const mean = valid.reduce((a, l) => a + 10 ** (l / 10), 0) / valid.length;
   s.laeq = 10 * Math.log10(mean);
   s.max = Math.max(...valid);
-  s.top = valid.filter(l => l >= 100).length;
+  s.top = valid.filter(l => l >= run.top).length;
   s.dose = 100 * 10 ** ((s.laeq - CRIT) / 10) * s.seconds / DAY_S;
   s.plug = 100 * 10 ** ((s.laeq - PLUG_DB - CRIT) / 10) * s.seconds / DAY_S;
   return s;
@@ -178,18 +191,18 @@ function tick(run, i, xstep, xmax) {
 }
 
 function chart(run, st) {
-  const W = 420, H = 280, L = 28, R = 40, T = 10, B = 24;
+  const W = 420, H = 280, L = 28, R = 48, T = 10, B = 24;   // R: room for "10000 %"
   const hours = st.seconds / 3600;
   const xstep = hours <= 0.5 ? 0.1 : hours <= 3 ? 0.5 : hours <= 12 ? 1 : 2;
   const xmax = Math.max(xstep, Math.ceil(hours / xstep - 1e-6) * xstep);
-  const ymin = 40, ymax = 100;
+  const ymin = 40, ymax = Math.min(run.top, Math.max(100, Math.ceil((st.max || 0) / 10) * 10));
   const x = h => L + (W - L - R) * h / xmax;
   const y = db => T + (H - T - B) * (ymax - Math.min(Math.max(db, ymin), ymax)) / (ymax - ymin);
   const dstep = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2500].find(s => 4 * s >= st.dose) || 5000;
   const dmax = 4 * dstep, yd = d => T + (H - T - B) * (1 - Math.min(d, dmax) / dmax);
   const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img',
     'aria-label': run.cw ? 'Sound level in dBC over the run' : 'Sound level in dBA and running noise dose over the run' });
-  for (const [lo, hi, c] of [[40, 84, 'green'], [84, 91, 'yellow'], [91, 97, 'orange'], [97, 100, 'red']])
+  for (const [lo, hi, c] of [[40, 84, 'green'], [84, 91, 'yellow'], [91, 97, 'orange'], [97, ymax, 'red']])
     svg.append(el('rect', { x: L, y: y(hi), width: W - L - R, height: y(lo) - y(hi), fill: `var(--${c})` }));
   for (let db = ymin; db <= ymax; db += 10) {
     svg.append(el('line', { x1: L, x2: W - R, y1: y(db), y2: y(db), stroke: 'var(--line)', 'stroke-width': .6 }));
@@ -217,8 +230,8 @@ function chart(run, st) {
     svg.append(el('polyline', { points: `${x(0)},${yd(0)} ` + p.join(' '), fill: 'none', stroke: 'var(--dose)',
       'stroke-width': 2, 'stroke-dasharray': dash }));
   }
-  run.levels.forEach((l, i) => { if (l !== null && l >= 100)
-    svg.append(el('circle', { cx: x((i + .5) * run.period / 3600), cy: y(100), r: 3, fill: 'var(--bad)' })); });
+  run.levels.forEach((l, i) => { if (l !== null && l >= run.top)
+    svg.append(el('circle', { cx: x((i + .5) * run.period / 3600), cy: y(run.top), r: 3, fill: 'var(--bad)' })); });
   const sp = run.spot;
   if (sp && sp.level !== null && sp.at !== null && sp.at <= run.levels.length) {
     const cx = x(sp.at * run.period / 3600), cy = y(sp.level);
@@ -230,7 +243,7 @@ function chart(run, st) {
 
 // the cell and the temperature, every 10 samples, against the same time axis
 function chart2(run, st) {
-  const W = 420, H = 140, L = 28, R = 40, T = 10, B = 24;
+  const W = 420, H = 140, L = 28, R = 48, T = 10, B = 24;
   const hours = st.seconds / 3600;
   const xstep = hours <= 0.5 ? 0.1 : hours <= 3 ? 0.5 : hours <= 12 ? 1 : 2;
   const xmax = Math.max(xstep, Math.ceil(hours / xstep - 1e-6) * xstep);
@@ -269,7 +282,7 @@ function render(run) {
   if (!run) { add('p', '', 'This address does not hold a run this page can read. The fob may be newer than the page.'); return; }
   // the spot check: first and large while it is fresh (under a minute old), else a line after the run
   const U = run.cw ? 'dB(C)' : 'dB(A)', SU = run.spot && run.spot.cw ? 'dB(C)' : 'dB(A)';   // the spot's own
-  const sp = run.spot, band = l => BANDS.find(([hi]) => l <= hi)[1], lv = l => l >= 100 ? '100+' : l;
+  const sp = run.spot, band = l => BANDS.find(([hi]) => l <= hi)[1], lv = l => l >= run.top ? run.top + '+' : run.fine ? l.toFixed(1) : l;
   let oldSpot = null;
   if (sp && sp.fresh && sp.level !== null) {
     const now = document.createElement('div');
@@ -303,7 +316,7 @@ function render(run) {
   // continuous (format D): no sample count, only the time that could not be measured, if any
   const missing = st.n - st.valid;
   const facts4 = [[st.laeq.toFixed(0) + '|' + U, 'average'],
-                  [(st.max >= 100 ? '100+' : st.max) + '|' + U, run.continuous ? 'loudest' : 'loudest sampled'],
+                  [(st.max >= run.top ? run.top + '+' : st.max) + '|' + U, run.continuous ? 'loudest' : 'loudest sampled'],
                   [hm(st.seconds), run.continuous && missing ? `measured, ${hm(missing * run.period)} missing` : 'measured']];
   if (!run.continuous) facts4.push([st.valid + (st.valid < st.n ? ' of ' + st.n : ''), 'samples']);
   if (facts4.length === 3) { facts.classList.add('three'); facts.style.gridTemplateColumns = 'repeat(3, 1fr)'; }
@@ -350,7 +363,7 @@ function render(run) {
     : `One ${run.period >= 60 ? 'second' : 'short sample'} is measured every ${run.period} s and stands for the whole interval. `) +
     (run.cw ? 'This run was C-weighted, which keeps the bass that A-weighting plays down. The noise allowance is defined in dB(A), so the page shows no dose for it.'
       : `The allowance is the NIOSH one: 85 dB(A) for 8 hours is 100 %, and every 3 dB more halves the time.`) +
-    (st.top ? ` ${st.top} ${run.continuous ? 'point' : 'sample'}${st.top > 1 ? 's' : ''} read 100 ${U} or more (red dots): those are lower bounds${run.cw ? '' : ', so the true dose is higher'}.` : ''));
+    (st.top ? ` ${st.top} ${run.continuous ? 'point' : 'sample'}${st.top > 1 ? 's' : ''} read ${run.top} ${U} or more (red dots): those are lower bounds${run.cw ? '' : ', so the true dose is higher'}.` : ''));
 }
 // ---- fob settings and clock, written to the tag over Web NFC (docs/nfc-config.md) ----
 // The page writes two records: the address it was opened with (so the log survives and a tap
@@ -411,7 +424,7 @@ function messageBytes(url, withRecord) {
 function settingsPanel(run) {
   if (!('NDEFReader' in window)) return null;   // iPhone, desktop: no Web NFC
   const dev = store.get('dev', false);
-  if (!dev && !(run && run.format === 'G')) return null;   // only fobs that write format G take the record
+  if (!dev && !(run && 'GH'.includes(run.format))) return null;   // only fobs that write format G or H take the record
   const d = document.createElement('details'); d.className = 'cfg';
   const h = (tag, props, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
   d.append(h('summary', { textContent: 'Fob settings' }));
@@ -587,7 +600,7 @@ function show() {
   // a tap during a run: the fob updates the length at every sample, so the last one ended at most a
   // period ago and the phone's own clock dates the run, to within that period (iPhones too; format G
   // only: older fobs updated it every 10 samples)
-  if (run && run.format === 'G' && run.running && run.start == null && run.levels.length)
+  if (run && 'GH'.includes(run.format) && run.running && run.start == null && run.levels.length)
     run.start = Date.now() - run.levels.length * run.period * 1000;
   render(run);
   const p = settingsPanel(run);
