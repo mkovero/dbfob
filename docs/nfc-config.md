@@ -129,9 +129,11 @@ The catch: it only works for a tap during the run, not for a log read the next d
 
 ## Open, to try on board 1 in this order
 
-1. Standby current with the LSI and the RTC running, on a fixed µA range.
-2. What Chrome actually writes. Write the two records from a test page on the Galaxy S22, then dump the tag over USART. Does it abbreviate `https://` (prefix byte 4)? Long record form? This decides whether the rewrite in step 6 moves the log or only fixes the header and the terminator.
-3. The write window: the four-click gesture, FD polling while awake, the timeout. Then, from the NT3H2111 datasheet: can I²C toggle the RF write protection at run time (the optional lock)?
-4. The settings record end to end, then the clock and format `G`.
-5. The per-sample length update (the cheaper clock), which is independent of the rest.
-6. C weighting: the filter table and a host check, then the weighting digit on the page, then the weighted hunter.
+Results from 2026-12-18 on board 1 with the Galaxy S22 (details in `firmware/README.md`):
+
+1. Standby current with the LSI and the RTC running, on a fixed µA range. **Open.**
+2. What Chrome actually writes: **done.** `https://` as prefix 04; the URL record in short form when its payload is under 256 bytes, else long; the TLV length in one byte under 255; the settings record short (`54 08 0D "mui.fi:c" …`). The fob parses any of these and rewrites the log in its own layout.
+3. The write window: **works**, four clicks, FD polled while awake, the timeout. A fifth click closes it. The optional RF write lock: **open** (datasheet).
+4. The settings record end to end: **works.** Set clock lands within seconds; Write settings applied (period, A ↔ C) and shows green. The page holds NFC with a scan around the write, or Android opens the log in a new tab when the write is done. The red path (`?dev` "Write a bad record"): **to try.**
+5. The per-sample length update: built; a tap during a format `G` run dates it from the phone's clock.
+6. C weighting: built and host-checked; the page shows dB(C) without a dose. The weighted hunter: **to try** on the bench.
