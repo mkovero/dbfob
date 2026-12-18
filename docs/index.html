@@ -434,12 +434,20 @@ function settingsPanel(run) {
   let busy = false;
   // records() is called again every REFRESH_MS until a tap takes the write: the record's time is
   // the phone's when the payload was built, so it is never more than that old when the fob gets it
-  const REFRESH_MS = 3000, GIVE_UP_MS = 120000;
+  // A scan runs from before the write until HOLD_MS after it: while a page scans, Chrome keeps NFC,
+  // so Android does not open the tag's address in a new tab when the write is done and the phone is
+  // still on the fob (seen on board 1, 2026-12-18), nor during the gaps between the 3 s rewrites.
+  const REFRESH_MS = 3000, GIVE_UP_MS = 120000, HOLD_MS = 10000;
   async function write(records, what, after) {
     if (busy) return;
     busy = true;
     say(what);
-    const t0 = Date.now(), reader = new NDEFReader();
+    const t0 = Date.now(), reader = new NDEFReader(), hold = new AbortController();
+    try {
+      const scanner = new NDEFReader();
+      scanner.onreading = () => {};                 // taps while writing or after it: nothing to do
+      await scanner.scan({ signal: hold.signal });
+    } catch {}                                      // without the scan the write still works
     try {
       for (;;) {
         const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), REFRESH_MS);
@@ -456,7 +464,10 @@ function settingsPanel(run) {
       after();
     } catch (e) {
       say(e.name === 'NotAllowedError' ? 'NFC is not allowed for this page: check the site settings.' : `Not written: ${e.message}`, 'bad');
-    } finally { busy = false; }
+    } finally {
+      busy = false;
+      setTimeout(() => hold.abort(), HOLD_MS);
+    }
   }
   // bad (?dev): the record with its CRC off by one, to see the fob refuse it (red twice)
   const go = (withSettings, bad) => () => {
@@ -473,10 +484,10 @@ function settingsPanel(run) {
     write(() => [{ recordType: 'url', data: back }, { recordType: 'mui.fi:c', data: rec() }],
       'Click the fob\'s button four times: its bar blinks yellow slowly. Then hold the phone on its tip.',
       () => {
-        if (bad) return say('Bad record written: the fob should flash red twice and change nothing.', 'ok');
+        if (bad) return say('Bad record written. Lift the phone away: the fob should flash red twice and change nothing.', 'ok');
         if (withSettings) store.set('set', set);
         store.set('clock', Date.now());
-        say('Written. Take the phone away: the fob flashes green twice when it took the settings, red twice when not.', 'ok');
+        say('Written. Lift the phone away and watch the fob: green twice, it took them; red twice, it did not.', 'ok');
       });
   };
   const setClock = h('button', { textContent: 'Set clock', onclick: go(false) });
