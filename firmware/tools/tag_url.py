@@ -63,7 +63,7 @@ def main():
         head = 3 if f[0] == 'A' else 7 if f[0] == 'F' else 12 if f[0] == 'G' else 13 if f[0] == 'H' else 14 if f[0] == 'I' else 6
         H = f[0] in 'HI'
         plug = ABC.index(f[9]) if f[0] == 'I' and len(f) > 9 and f[9] in ABC else 12
-        lvl = (lambda v: 36.5 + 1.5 * v) if H else (lambda v: 37 + v)
+        lvl = (lambda v: 130 if v == 63 else 36.5 + 1.5 * v) if H else (lambda v: 37 + v)
         top = 130 if H else 100
         sp = 1 if H else 0                          # the spot's extra level digit
         w = ABC.index(f[7 + sp]) & 3 if f[0] in 'GHI' and len(f) > 7 + sp and f[7 + sp] in ABC else 0
