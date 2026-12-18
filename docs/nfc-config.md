@@ -88,6 +88,18 @@ These were added to the plan on 2026-12-13, at the owner's request.
 
 The calibration trim goes behind a `?dev` switch on the page. A wrong trim silently shifts every reading, and calibrating with the legged Tag-Connect clipped on works today.
 
+### Version 2: the weighted hunter's range
+
+Since 2026-12-18 (fob 8fba06f), at the owner's request. Version 2 is 15 bytes: bytes 0–10 as above with byte 0 = 2, then
+
+| Byte | Field | Range | Default |
+|---|---|---|---|
+| 11 | the weighted hunter's first LED, in dB | 30–110 | 50 |
+| 12 | its fourth LED, in dB; the middle two evenly between | first + 12 … 130 | 100 |
+| 13–14 | CRC-16/CCITT-FALSE over bytes 0–12 | | |
+
+The ranges are checked only with the settings flag. The payload length must match the version (13 or 15), or the fob ignores the record as not its own. Version 1 is still accepted, with the range at its defaults. The page writes version 2 for Write settings and version 1 for Set clock, so a fob from before version 2 still takes the clock. Test vector (60 s, 8 h, trim −0.5, plugs 12, C, hunter 40–90): `02 03 b7 b4 ce 01 06 08 fb 0c 01 28 5a 6c bb`. The fob keeps 26 bytes free for the record, so a run holds at most 613 samples.
+
 ## Where the fob keeps the settings
 
 There is no room in the backup registers: `DATAR1`–`DATAR10` all hold the dose state. Flash would work but needs page-erase code. The tag is better: **the last user block, 0x37, outside the NDEF message** (past its `FE` terminator, where phones do not look), holds the 11 settings bytes and their CRC.

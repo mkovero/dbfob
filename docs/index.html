@@ -357,7 +357,7 @@ function render(run) {
 // still opens this page), then the settings record, NDEF external type mui.fi:c. The fob takes
 // it only within 60 s of four clicks on its button, then rewrites the tag with the address alone.
 const TAG_BYTES = 864;   // the NDEF message must end by block 0x36: block 0x37 holds the fob's settings
-const DEFAULTS = { period: 60, hours: 8, trim: 0, plug: 12, cw: 0, hunt: 0 };
+const DEFAULTS = { period: 60, hours: 8, trim: 0, plug: 12, cw: 0, hunt: 0, huntLo: 50, huntHi: 100 };
 const store = {
   get: (k, d) => { try { const v = localStorage.getItem('dbfob.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set: (k, v) => { try { localStorage.setItem('dbfob.' + k, JSON.stringify(v)); } catch {} },
@@ -371,15 +371,18 @@ function crc16(b) {   // CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, no reflec
 
 // the most samples a run may hold: the fob keeps its message within 840 bytes (803 digits after
 // the head, room left for the settings record) and clamps the auto-off to 615 samples
-const MAX_SAMPLES = 615;
+const MAX_SAMPLES = 613;   // TAG_RUN_SAMPLES in the fob (26 bytes kept free for a version 2 record)
 // how long a run can last: the auto-off, or the tag's room at this period (the fob clamps to it)
 const runS = (period, hours) => Math.min(hours * 3600, MAX_SAMPLES * period);
 const every = v => v < 60 ? v + ' s' : v / 60 + ' min';
 
 // the 13-byte payload; flags bit 0: the time is valid, bit 1: the settings are valid
+// Version 2 (15 bytes) carries the weighted hunter's range in [11] and [12]; a time-only record stays
+// version 1 (13 bytes), which every fob with the write window takes
 function record(set, withTime, withSettings) {
-  const b = new Uint8Array(13), t = Math.round((Date.now() - EPOCH) / 1000);
-  b[0] = 1;
+  const v2 = withSettings, n = v2 ? 15 : 13;
+  const b = new Uint8Array(n), t = Math.round((Date.now() - EPOCH) / 1000);
+  b[0] = v2 ? 2 : 1;
   b[1] = (withTime ? 1 : 0) | (withSettings ? 2 : 0);
   if (withTime) for (let i = 0; i < 4; i++) b[2 + i] = t >>> 8 * i & 255;
   if (withSettings) {
@@ -388,9 +391,11 @@ function record(set, withTime, withSettings) {
     b[8] = Math.round(set.trim * 10) & 255;
     b[9] = set.plug;
     b[10] = (set.cw ? 1 : 0) | (set.hunt ? 2 : 0);
+    b[11] = set.huntLo;                             // the weighted hunter's first LED, dB
+    b[12] = set.huntHi;                             // and its fourth; the middle two evenly between
   }
-  const c = crc16(b.subarray(0, 11));
-  b[11] = c & 255; b[12] = c >> 8;
+  const c = crc16(b.subarray(0, n - 2));
+  b[n - 2] = c & 255; b[n - 1] = c >> 8;
   return b;
 }
 
@@ -399,7 +404,7 @@ function record(set, withTime, withSettings) {
 // settings record short; the TLV's length in 1 byte under 255, else 3; then FE
 function messageBytes(url, withRecord) {
   const u = new TextEncoder().encode(url.replace(/^https:\/\//, '')).length + 1;
-  const msg = (u < 256 ? 3 : 6) + 1 + u + (withRecord ? 3 + 'mui.fi:c'.length + 13 : 0);
+  const msg = (u < 256 ? 3 : 6) + 1 + u + (withRecord ? 3 + 'mui.fi:c'.length + 15 : 0);
   return (msg < 255 ? 2 : 4) + msg + 1;
 }
 
@@ -419,6 +424,8 @@ function settingsPanel(run) {
     plug: opt([0, 5, 8, 10, 12, 15, 20, 25, 30], saved.plug, v => v + ' dB'),
     cw: opt([0, 1], saved.cw, v => v ? 'C' : 'A'),
     hunt: opt([0, 1], saved.hunt, v => v ? 'what the meter hears' : 'ultrasound'),
+    huntLo: opt([30, 40, 50, 60, 70], saved.huntLo, v => v + ' dB'),
+    huntHi: opt([80, 90, 100, 110, 120], saved.huntHi, v => v + ' dB'),
     trim: h('input', { type: 'number', step: 0.1, min: -12.7, max: 12.7, value: saved.trim }),
   };
   // the auto-off: hours past what the tag holds at this period are greyed out, and the last choice
@@ -443,11 +450,21 @@ function settingsPanel(run) {
   const form = h('div', {},
     row('Log every', f.period), cap, row('Stops by itself after', f.hours),
     row('Earplugs take off', f.plug), row('Weighting', f.cw), row('Hunter finds', f.hunt));
+  // the weighted hunter's scale: shown only when it is chosen; the top at least 12 dB over the bottom
+  const huntRows = [row('First LED at', f.huntLo), row('All four LEDs at', f.huntHi)];
+  form.append(...huntRows);
+  const fitHunt = () => {
+    for (const r of huntRows) r.hidden = f.hunt.value !== '1';
+    for (const o of f.huntHi.options) o.disabled = +o.value < +f.huntLo.value + 12;
+    if (f.huntHi.selectedOptions[0].disabled) [...f.huntHi.options].find(o => !o.disabled).selected = true;
+  };
+  f.hunt.onchange = f.huntLo.onchange = f.huntHi.onchange = fitHunt;
+  fitHunt();
   if (dev) form.append(row('Calibration trim, dB', f.trim));
   const msg = h('p', { className: 'msg' });
   const say = (text, cls = '') => { msg.textContent = text; msg.className = 'msg ' + cls; };
   const read = () => ({ period: +f.period.value, hours: +f.hours.value, plug: +f.plug.value, cw: +f.cw.value,
-                        hunt: +f.hunt.value, trim: dev ? Math.max(-12.7, Math.min(12.7, +f.trim.value || 0)) : saved.trim });
+                        hunt: +f.hunt.value, huntLo: +f.huntLo.value, huntHi: +f.huntHi.value, trim: dev ? Math.max(-12.7, Math.min(12.7, +f.trim.value || 0)) : saved.trim });
   const log = store.get('log', null);
   let busy = false;
   // records() is called again every REFRESH_MS until a tap takes the write: the record's time is
@@ -506,7 +523,8 @@ function settingsPanel(run) {
         if (withSettings) store.set('set', set);
         store.set('clock', Date.now());
         const what = withSettings ? `${set.cw ? 'C' : 'A'} weighting, log every ${every(set.period)}, stops after ` +
-          `${hm(runS(set.period, set.hours))}, earplugs ${set.plug} dB, and the clock` : 'the clock';
+          `${hm(runS(set.period, set.hours))}, earplugs ${set.plug} dB, ` +
+          (set.hunt ? `the hunter on what the meter hears, ${set.huntLo}–${set.huntHi} dB, ` : 'the hunter on ultrasound, ') + 'and the clock' : 'the clock';
         say(`Written: ${what}. Lift the phone away and watch the fob: green twice, it took them; red twice, it did not.`, 'ok');
       });
   };
