@@ -83,7 +83,7 @@ These were added to the plan on 2026-12-13, at the owner's request.
 - **The weighting applies to the spot check and the dosimeter alike.** The address must say which was used: format `G` gets one more digit, for the run's and the spot check's (they can differ: `A` both A, `B` both C, `C` and `D` mixed), and the page labels its levels dBA or dBC.
   - With C, the run's "dose" is not the regulation dose, which is defined in A-weighted level. The page should show C runs as level only, or mark their dose as not comparable.
   - C is the useful one for bass-heavy noise (clubs, engines), where A plays down what the ear still takes.
-- **The weighted hunter** finds audible sources: the bar follows the meter's weighted level (A or C as set) with the same baseline, 3 dB per LED and 0.4 s smoothing as the ultrasound hunter. It runs at the meter's 1.5 MHz clock instead of 4.5 MHz, so it draws less. The ultrasound hunter stays the default.
+- **The weighted hunter** finds audible sources: the bar follows the meter's calibrated level, in the weighting set (A or C), on a fixed scale: the LEDs come on at 50, 66.7, 83.3 and 100 dB (since 2026-12-18, at the owner's request; first sketched relative to the room's baseline, as the ultrasound hunter is). The same 0.4 s smoothing. It runs at the meter's 1.5 MHz clock instead of 4.5 MHz, so it draws less. The ultrasound hunter stays the default.
   - It is useful for finding which fan or appliance hums. With C, it is also useful for low hum that A hides.
 
 The calibration trim goes behind a `?dev` switch on the page. A wrong trim silently shifts every reading, and calibrating with the legged Tag-Connect clipped on works today.
