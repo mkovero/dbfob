@@ -480,10 +480,10 @@ function settingsPanel(run) {
     if (!log) return say('No log saved on this phone.', 'bad');
     write(() => [{ recordType: 'url', data: log }], 'Hold the phone on the fob\'s tip.', () => say('The log is back on the tag.', 'ok'));
   } });
-  if (run && run.running) {
-    setClock.disabled = send.disabled = true;
-    say('A run is going: the fob writes its tag every period, so settings wait until it ends.');
-  }
+  // the log can be stale (a run cut off by a flat cell never says it stopped), and the fob refuses
+  // the window by itself during a run (four clicks blink red), so this only warns
+  if (run && run.running)
+    say('The log says a run is going. If it is, stop it first: during a run four clicks blink red and the fob takes no settings.');
   const set = store.get('clock', null);
   const age = set ? Math.floor((Date.now() - set) / 86400000) : null;
   d.append(form, h('div', {}, setClock, send, restore), msg,
