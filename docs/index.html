@@ -458,7 +458,8 @@ function settingsPanel(run) {
       say(e.name === 'NotAllowedError' ? 'NFC is not allowed for this page: check the site settings.' : `Not written: ${e.message}`, 'bad');
     } finally { busy = false; }
   }
-  const go = (withSettings) => () => {
+  // bad (?dev): the record with its CRC off by one, to see the fob refuse it (red twice)
+  const go = (withSettings, bad) => () => {
     // no log saved: the fob's address without '#' is not one it holds, so after the record it writes
     // a fresh empty log (the old one is lost: ask first)
     let back = log;
@@ -468,9 +469,11 @@ function settingsPanel(run) {
     }
     const n = messageBytes(back, true), set = read();
     if (n > TAG_BYTES) return say(`The log is too long to write with the settings (${n} of ${TAG_BYTES} bytes).`, 'bad');
-    write(() => [{ recordType: 'url', data: back }, { recordType: 'mui.fi:c', data: record(set, true, withSettings) }],
+    const rec = () => { const b = record(set, true, withSettings); if (bad) b[11] ^= 1; return b; };
+    write(() => [{ recordType: 'url', data: back }, { recordType: 'mui.fi:c', data: rec() }],
       'Click the fob\'s button four times: its bar blinks yellow slowly. Then hold the phone on its tip.',
       () => {
+        if (bad) return say('Bad record written: the fob should flash red twice and change nothing.', 'ok');
         if (withSettings) store.set('set', set);
         store.set('clock', Date.now());
         say('Written. Take the phone away: the fob flashes green twice when it took the settings, red twice when not.', 'ok');
@@ -493,6 +496,7 @@ function settingsPanel(run) {
       : `This phone set the fob's clock ${age ? age + (age > 1 ? ' days' : ' day') + ' ago' : 'today'}. `) +
       'The clock drifts by up to about 15 minutes a day, so set it again before a night that matters. ' +
       'If the phone is pulled away during a write, the tag can lose the log: Restore the log puts it back.' }));
+  if (dev) d.append(h('button', { textContent: 'Write a bad record', onclick: go(true, true) }));
   if (dev) d.append(h('button', { textContent: 'Read the tag', onclick: async () => {
     const r = new NDEFReader(), ctl = new AbortController();
     say('Hold the phone on the fob\'s tip.');
