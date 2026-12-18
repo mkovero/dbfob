@@ -190,8 +190,8 @@ What had to change from rev A:
   - **C weighting** (`-DDSP_CWEIGHT`, set in `b1/Makefile`; the DSP side is in [src/dsp.c](src/dsp.c)): `dsp_weight_c` comes from the settings and is taken at every `dsp_reset`. **Weighted hunter:** with the hunter setting on, click-then-hold follows the meter's level (1.5 MHz, 24 MHz, `dsp_take_dbfs_q8` every 50 ms) through the same baseline, 3 dB steps and smoothing, instead of the 22–62 kHz band.
   - **Cost:** flash 30,616 → 35,056 bytes, RAM 8,616 → 9,504 bytes (the message buffer for parsing).
   - **Host test:** [test/test_tagmsg.py](test/test_tagmsg.py), with the page's test vector.
+  - **Standby with the clock running: about 0.3 µA more (board 1, 2026-12-18).** 1.5 V from the DP832A, 34461A on its fixed 10 mA range, NPLC 10, 30 s each, programmer clipped on: clock not set 20.29 µA mean (18.3–22.0), clock set by `CLOCK=1` 20.55 and 20.67 µA (18.7–22.2): inside the scatter. A `PRINTF=debug` reflash afterwards printed `clock set now=30326740`, 45 s behind the PC (the time from the build to the power-on), so the clock had run through Standby, a reflash and a button wake.
   - **To try on board 1** (`make flash CLOCK=1` sets the clock to the build's time at power-on, for the Standby current without a phone):
-    - Standby current with the clock running (fixed µA range).
     - What Chrome on the Galaxy S22 writes: in the window the fob prints the tag's blocks as the phone left them (`cfg: block …`), then `cfg: message …` and `cfg: record …` (UART, or `PRINTF=debug`).
     - Four clicks by feel.
     - The clock against a phone over a night.
