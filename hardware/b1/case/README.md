@@ -60,6 +60,10 @@ The mic's 0.6 mm sound hole comes out on the board's back, 4.36 mm from the boar
 - **Door: toe and screw.** In a drop the cell is the hammer (11.5 g at some hundred g is tens of newtons on the door), so the door is held by shape and by a screw, not by a snap. The toe is a 45° cone, 1.1 mm long, under 0.5 mm and more of the tail's skin all round the lower half. The tab at the other end is 3.15 mm thick (1.55 mm under the screw's head), runs 5.5 mm into the nose, and takes the screw from the back at x 21.6: Ø4.2 × 1.6 mm counterbore, head flush, Ø1.8 pilot 5.2 mm deep in the nose.
 - **NFC.** The coil sits 3.1 mm under the front face: tap with the front of the tip. The back of the tip is 13 mm of plastic now.
 
+## Wishes for a later case
+
+- **The nose fits a calibrator (owner, 2026-12-18).** Most sound calibrators take a ½" mic: a 13.2 mm bore (IEC 61094 WS2 size, 13.2 mm with the protection grid). If the mic end of the stick were a cylinder of 13.2 mm, or a little under with an O-ring or a soft sleeve to seal, for a few mm back from the tip, the fob could go straight into one: a 94 or 114 dB check of the whole fob, port and felt plug included, with no adapter. Today the nose is 15.0 × 17.9 mm and rounded, so the owner holds it against the calibrator's opening, which does not seal. Things to work out: how deep the calibrator expects the mic (its cavity volume, and so the level, assumes a ½" capsule's front at a set depth; a different volume shifts the level, which a coupler's manual states or a reference mic measures); the port's mouth (9 × 7.5 mm now) has to fit inside the bore; and the coil under the front face must stay close enough to the front for NFC.
+
 ## Printing
 
 PETG, 0.2 mm layers, 0.4 mm nozzle, no supports, elephant's foot compensation on (0.2 mm). The STLs are already in print orientation.
