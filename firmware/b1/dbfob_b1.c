@@ -1899,9 +1899,12 @@ static void cfg_window(void)
 		Delay_Ms(10);
 	}
 	led_set(LED_NONE, 0);
+	// The result at full brightness whatever the light: at a dim room's duty green hardly shows
+	// (bench, 2026-12-18: the owner saw the yellow blink but not the green), and the phone is
+	// usually still near the fob, its owner looking at the screen
 	if (res >= 0) {
 		Delay_Ms(200);
-		for (int i = 0; i < 2; i++) { led_set(res ? LED_G : LED_R, duty); Delay_Ms(150); led_set(LED_NONE, 0); Delay_Ms(150); }
+		for (int i = 0; i < 2; i++) { led_set(res ? LED_G : LED_R, DUTY_MAX); Delay_Ms(300); led_set(LED_NONE, 0); Delay_Ms(200); }
 	}
 	printf("cfg window closed res=%d\n", res);
 }
