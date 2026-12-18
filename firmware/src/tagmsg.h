@@ -33,8 +33,14 @@ uint32_t tagmsg_canon(uint8_t *m, uint32_t cap, const char *url, int32_t hash_at
 
 // ---- the settings record: NDEF external type, TNF 4, short record, little-endian payload ----
 #define TAGCFG_TYPE       "mui.fi:c"
-#define TAGCFG_N          13
-#define TAGCFG_VERSION    1
+// Version 2 (2026-12-18) adds the weighted hunter's range in [11..12], the CRC moving to
+// [13..14]. Version 1 records (13 bytes) are still taken, with the range at its defaults.
+#define TAGCFG_N          15          // the longest record, the one written
+#define TAGCFG_N_V1       13
+#define TAGCFG_VERSION    2
+#define TAGCFG_LEN(v)     ((v) == 1 ? TAGCFG_N_V1 : (v) == 2 ? TAGCFG_N : 0)
+#define TAGCFG_HUNT_LO    50          // dB: the range's defaults, the first LED and the fourth
+#define TAGCFG_HUNT_HI    100
 #define TAGCFG_F_TIME     1           // flags: the time is valid
 #define TAGCFG_F_SET      2           // flags: the settings are valid
 #define TAGCFG_M_C        1           // modes: the meter weights C (else A)
@@ -51,11 +57,13 @@ typedef struct {
 	int8_t trim;                  // 0.1 dB, added to the calibration
 	uint8_t plug_db;              // 0..30
 	uint8_t modes;
+	uint8_t hunt_lo, hunt_hi;     // dB: the weighted hunter's first LED and fourth; 30..110, hi lo+12..130
 } tagcfg_t;
 
 // CRC-16/CCITT-FALSE: poly 1021, init FFFF, no reflection, no final xor ("123456789" -> 29B1)
 uint16_t tagcfg_crc(const uint8_t *p, uint32_t n);
-// 1 if p is a valid record (version, CRC, flags, and the ranges of whatever the flags say is valid)
+// 1 if p is a valid record (version, CRC, flags, and the ranges of whatever the flags say is valid).
+// p holds TAGCFG_LEN(p[0]) bytes (tagmsg_parse checks that the payload is as long).
 int tagcfg_decode(const uint8_t *p, tagcfg_t *c);
 void tagcfg_encode(const tagcfg_t *c, uint8_t *p);
 #endif

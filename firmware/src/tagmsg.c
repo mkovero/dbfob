@@ -57,7 +57,7 @@ int tagmsg_parse(const uint8_t *m, uint32_t n, const char *url, tagmsg_t *out)
 			}
 		}
 		if (out->cfg_at < 0 && tnf == 4 && type_n == sizeof TAGCFG_TYPE - 1 && same(m + type_at, TAGCFG_TYPE, type_n) &&
-		    pay_n == TAGCFG_N)
+		    pay_n >= 1 && pay_n == TAGCFG_LEN(pl[0]))
 			out->cfg_at = (int32_t)pay_at;
 		p = pay_at + pay_n;
 		if (me) return p == end;
@@ -95,16 +95,19 @@ uint16_t tagcfg_crc(const uint8_t *p, uint32_t n)
 
 int tagcfg_decode(const uint8_t *p, tagcfg_t *c)
 {
-	if (p[0] != TAGCFG_VERSION) return 0;
-	if (tagcfg_crc(p, TAGCFG_N - 2) != (uint16_t)(p[11] | p[12] << 8)) return 0;
+	uint32_t n = TAGCFG_LEN(p[0]);
+	if (!n) return 0;
+	if (tagcfg_crc(p, n - 2) != (uint16_t)(p[n - 2] | p[n - 1] << 8)) return 0;
 	c->flags = p[1];
 	c->time = (uint32_t)p[2] | (uint32_t)p[3] << 8 | (uint32_t)p[4] << 16 | (uint32_t)p[5] << 24;
 	c->period10 = p[6]; c->max_h = p[7]; c->trim = (int8_t)p[8]; c->plug_db = p[9]; c->modes = p[10];
+	c->hunt_lo = n > 13 ? p[11] : TAGCFG_HUNT_LO; c->hunt_hi = n > 13 ? p[12] : TAGCFG_HUNT_HI;
 	if (!(c->flags & (TAGCFG_F_TIME | TAGCFG_F_SET)) || c->flags & ~(TAGCFG_F_TIME | TAGCFG_F_SET)) return 0;
 	if (c->flags & TAGCFG_F_TIME && c->time < TAGCFG_TIME_MIN) return 0;
 	if (c->flags & TAGCFG_F_SET) {
 		if (c->period10 < 1 || c->period10 > 63 || c->max_h < 1 || c->max_h > 24 || c->plug_db > 30) return 0;
 		if (c->modes & ~(TAGCFG_M_C | TAGCFG_M_HUNT_W)) return 0;
+		if (c->hunt_lo < 30 || c->hunt_lo > 110 || c->hunt_hi < c->hunt_lo + 12 || c->hunt_hi > 130) return 0;
 	}
 	return 1;
 }
@@ -114,6 +117,7 @@ void tagcfg_encode(const tagcfg_t *c, uint8_t *p)
 	p[0] = TAGCFG_VERSION; p[1] = c->flags;
 	p[2] = (uint8_t)c->time; p[3] = (uint8_t)(c->time >> 8); p[4] = (uint8_t)(c->time >> 16); p[5] = (uint8_t)(c->time >> 24);
 	p[6] = c->period10; p[7] = c->max_h; p[8] = (uint8_t)c->trim; p[9] = c->plug_db; p[10] = c->modes;
+	p[11] = c->hunt_lo; p[12] = c->hunt_hi;
 	uint16_t crc = tagcfg_crc(p, TAGCFG_N - 2);
-	p[11] = (uint8_t)crc; p[12] = (uint8_t)(crc >> 8);
+	p[13] = (uint8_t)crc; p[14] = (uint8_t)(crc >> 8);
 }

@@ -32,7 +32,8 @@ class Msg(ctypes.Structure):
 
 class Cfg(ctypes.Structure):
     _fields_ = [('flags', ctypes.c_uint8), ('time', ctypes.c_uint32), ('period10', ctypes.c_uint8),
-                ('max_h', ctypes.c_uint8), ('trim', ctypes.c_int8), ('plug_db', ctypes.c_uint8), ('modes', ctypes.c_uint8)]
+                ('max_h', ctypes.c_uint8), ('trim', ctypes.c_int8), ('plug_db', ctypes.c_uint8), ('modes', ctypes.c_uint8),
+                ('hunt_lo', ctypes.c_uint8), ('hunt_hi', ctypes.c_uint8)]
 
 
 def build():
@@ -90,18 +91,32 @@ def main():
     check('page test vector', ok and c.flags == 3 and c.time == 0x01ceb4b7 and c.period10 == 6 and c.max_h == 8 and
           c.trim == -5 and c.plug_db == 12 and c.modes == 1,
           f'ok={ok} time={c.time} ({c.time / 86400:.2f} days) period={c.period10} h={c.max_h} trim={c.trim} plug={c.plug_db} modes={c.modes}')
-    out = (ctypes.c_uint8 * 13)()
+    check('version 1: the range at its defaults', c.hunt_lo == 50 and c.hunt_hi == 100, f'{c.hunt_lo}-{c.hunt_hi}')
+    out = (ctypes.c_uint8 * 15)()
+    c.hunt_lo, c.hunt_hi = 40, 90
     lib.tagcfg_encode(ctypes.byref(c), out)
-    check('encode gives it back', bytes(out) == page, bytes(out).hex())
+    v2 = page[:1] .replace(b'\x01', b'\x02') + page[1:11] + bytes([40, 90])
+    v2 += crc(v2).to_bytes(2, 'little')
+    check('encode writes version 2', bytes(out) == v2, bytes(out).hex())
+    c2 = Cfg()
+    check('version 2 decodes', lib.tagcfg_decode(buf(v2), ctypes.byref(c2)) and c2.hunt_lo == 40 and c2.hunt_hi == 90 and
+          c2.time == c.time and c2.modes == 1 and c2.trim == -5)
+    print('version 2 test vector (period 60 s, 8 h, trim -0.5, plugs 12, C, hunter 40-90):', v2.hex(' '))
 
-    def rec(flags=3, time=0x01ceb4b7, period=6, h=8, trim=0, plug=12, modes=0, version=1, bad_crc=False):
+    def rec(flags=3, time=0x01ceb4b7, period=6, h=8, trim=0, plug=12, modes=0, version=1, bad_crc=False, lo=50, hi=100):
         p = bytes([version, flags]) + time.to_bytes(4, 'little') + bytes([period, h, trim & 255, plug, modes])
+        if version == 2: p += bytes([lo, hi])
         k = crc(p) ^ (1 if bad_crc else 0)
         return p + k.to_bytes(2, 'little')
 
     cases = [('time only, zero settings', rec(flags=1, period=0, h=0, plug=0), 1),
              ('settings only, no time', rec(flags=2, time=0), 1),
-             ('bad crc', rec(bad_crc=True), 0), ('version 2', rec(version=2), 0),
+             ('bad crc', rec(bad_crc=True), 0), ('version 2', rec(version=2), 1), ('version 3', rec(version=3), 0),
+             ('v2 bad crc', rec(version=2, bad_crc=True), 0), ('v2 range 30-42', rec(version=2, lo=30, hi=42), 1),
+             ('v2 range 29', rec(version=2, lo=29, hi=60), 0), ('v2 range 110-130', rec(version=2, lo=110, hi=130), 1),
+             ('v2 range 111', rec(version=2, lo=111, hi=130), 0), ('v2 span 11', rec(version=2, lo=50, hi=61), 0),
+             ('v2 hi 131', rec(version=2, lo=100, hi=131), 0),
+             ('v2 time only, range zero', rec(version=2, flags=1, period=0, h=0, plug=0, lo=0, hi=0), 1),
              ('no flags', rec(flags=0), 0), ('unknown flag', rec(flags=7), 0),
              ('time before mid-2026', rec(flags=1, time=1000), 0),
              ('period 0', rec(period=0), 0), ('period 63', rec(period=63), 1), ('period 64', rec(period=64), 0),
@@ -115,8 +130,8 @@ def main():
               'padded log': b'GGB' + b'Rk_L' + b'AbCdE' + bytes(b'H' * 200) + b'.' * 25,
               'long log': b'GGB' + b'Rk_L' + b'AbCdE' + bytes((b'ABCDEFGHIJ' + b'xyz') * 60),
               'empty': b''}
-    rc = rec()
-    for hname, h in hashes.items():
+    for rc in (rec(), rec(version=2, lo=45, hi=95)):
+     for hname, h in hashes.items():
         variants = {'long records, long TLV': tlv(uri(h, first=1, last=0, short=False) + cfgrec(rc, first=0, last=1), long=True),
                     'short where it fits': tlv(uri(h, first=1, last=0) + cfgrec(rc, first=0, last=1)),
                     'scheme written out': tlv(uri(h, scheme=True, first=1, last=0) + cfgrec(rc, first=0, last=1)),
@@ -130,7 +145,7 @@ def main():
             ok = lib.tagmsg_parse(m, MAX, URL, ctypes.byref(r))
             got = bytes(m)[r.hash_at:r.hash_at + r.hash_n] if r.hash_at >= 0 else None
             want_cfg = vname != 'no settings record'
-            cfg_ok = (r.cfg_at >= 0) == want_cfg and (not want_cfg or bytes(m)[r.cfg_at:r.cfg_at + 13] == rc)
+            cfg_ok = (r.cfg_at >= 0) == want_cfg and (not want_cfg or bytes(m)[r.cfg_at:r.cfg_at + len(rc)] == rc)
             check(f'parse {hname} / {vname}', ok == 1 and got == h and cfg_ok, f'ok={ok} hash_n={r.hash_n} cfg_at={r.cfg_at}')
             for min_n in (0, 255 - 8 - 12 - 12):
                 m = buf(area(raw))
@@ -154,6 +169,12 @@ def main():
     m = buf(area(tlv(uri(b'G' * 800, first=1, last=1))))
     ok = lib.tagmsg_parse(m, MAX, URL, ctypes.byref(r))
     check('canon refuses what does not fit', ok and lib.tagmsg_canon(m, 800, URL, r.hash_at, r.hash_n, 0) == 0)
+
+    # a record whose length does not match its version is not taken as the settings
+    for name, p in (('v2 header on 13 bytes', b'\x02' + rec()[1:]), ('v1 header on 15 bytes', b'\x01' + rec(version=2)[1:])):
+        r = Msg()
+        ok = lib.tagmsg_parse(buf(area(tlv(uri(b'GGA', first=1, last=0) + cfgrec(p, first=0, last=1)))), MAX, URL, ctypes.byref(r))
+        check(f'parse: {name}', ok == 1 and r.cfg_at < 0, f'ok={ok} cfg_at={r.cfg_at}')
 
     # 4. refusals
     good = tlv(uri(b'GGA....', first=1, last=0) + cfgrec(rc, first=0, last=1))

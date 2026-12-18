@@ -112,7 +112,7 @@ static const uint8_t led_floor[4] = { 4, 1, 1, 1 };
 #define DOSE_MAX_H        (DOSE_MAX_S / 3600)
 _Static_assert(DOSE_MAX_S % 3600 == 0, "the auto-off setting is in whole hours");
 static tagcfg_t cfg = { .flags = TAGCFG_F_SET, .period10 = DOSE_PERIOD_S / 10, .max_h = DOSE_MAX_H, .trim = 0,
-                        .plug_db = PLUG_DB, .modes = 0 };
+                        .plug_db = PLUG_DB, .modes = 0, .hunt_lo = TAGCFG_HUNT_LO, .hunt_hi = TAGCFG_HUNT_HI };
 static uint32_t period_s(void) { return cfg.period10 * 10UL; }
 static int32_t cal_q8(void) { return CAL_DB_Q8 + cfg.trim * 256 / 10; }
 // The meter's weighting: 0 A, 1 C (dsp_weight_c, taken by every dsp_reset). The settings cannot
@@ -754,7 +754,7 @@ _Static_assert(TAG_CFG_BLOCK == TAG_END_BLOCK - 1, "the settings take the last u
 #define TAG_HEAD_N        (3 + TAG_SPOT_N + 1 + TAG_START_N)  // digits before the first sample
 #define TAG_FIRST         (TAG_HDR + TAG_HEAD_N)            // message offset of the first sample
 // The message, with its 12 + TAG_HEAD_N fixed bytes and its terminator, has to fit in TAGMSG_MAX
-// with TAG_CFG_ROOM to spare. Digits, counting the groups' extra ones (803 in format G).
+// with TAG_CFG_ROOM to spare. Digits, counting the groups' extra ones (801 in format G).
 #define TAG_MAX_SAMPLES   (TAGMSG_MAX - TAG_CFG_ROOM - 13 - TAG_HEAD_N - (sizeof TAG_URL - 1))
 #define TAG_LEN_EVERY     10
 #define TAG_EXTRA         3                                  // after each group: the cell, the temperature, the raw level
@@ -1310,9 +1310,9 @@ static int tag_holds_tidy(void)
 
 static void cfg_print(const char *what)
 {
-	printf("cfg %s period_s=%lu max_h=%u trim=%d plug_db=%u modes=%u (%s, hunter %s)\n", what, (unsigned long)period_s(),
+	printf("cfg %s period_s=%lu max_h=%u trim=%d plug_db=%u modes=%u (%s, hunter %s %u-%u dB)\n", what, (unsigned long)period_s(),
 	       cfg.max_h, cfg.trim, cfg.plug_db, cfg.modes, cfg.modes & TAGCFG_M_C ? "C" : "A",
-	       cfg.modes & TAGCFG_M_HUNT_W ? "weighted" : "ultrasound");
+	       cfg.modes & TAGCFG_M_HUNT_W ? "weighted" : "ultrasound", cfg.hunt_lo, cfg.hunt_hi);
 }
 
 // ---- dosimeter -------------------------------------------------------------------------------
@@ -1474,8 +1474,9 @@ static uint32_t dose_t0;
 static uint32_t dose_elapsed_s(void) { return dose.state == DOSE_ON ? rtc_cnt() - dose_t0 : dose.stopped_s; }
 static int dose_due(void) { return dose.state == DOSE_ON && rtc_cnt() - dose_t0 >= (uint32_t)dose.next * period_s(); }
 // Auto-off: the hours set, but never past a full tag (TAG_MAX_SAMPLES digits, less one group's
-// extras: 615 samples, 1.7 h at 10 s or 10.25 h at 60 s)
+// extras: 613 samples, 1.7 h at 10 s or 10.2 h at 60 s)
 #define TAG_RUN_SAMPLES   ((TAG_MAX_SAMPLES - TAG_EXTRA) * TAG_LEN_EVERY / TAG_GROUP)
+_Static_assert(TAG_RUN_SAMPLES == 613, "the page's MAX_SAMPLES (docs/index.html) must match");
 static uint32_t dose_max_s(void)
 {
 	uint32_t h = cfg.max_h * 3600UL, full = TAG_RUN_SAMPLES * period_s();
@@ -1900,10 +1901,12 @@ static int cfg_from_tag(uint32_t t_gone)
 		tagcfg_t c;
 		uint8_t *p = cfg_msg + t.cfg_at;
 		res = tagcfg_decode(p, &c);
-		printf("cfg: record %02x %02x %02x%02x%02x%02x %02x %02x %02x %02x %02x %02x%02x %s\n", p[0], p[1], p[2], p[3], p[4],
-		       p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12], res ? "valid" : "REFUSED");
+		printf("cfg: record");
+		for (uint32_t i = 0; i < TAGCFG_LEN(p[0]); i++) printf(" %02x", p[i]);
+		printf(" %s\n", res ? "valid" : "REFUSED");
 		if (res && c.flags & TAGCFG_F_SET) {
 			cfg.period10 = c.period10; cfg.max_h = c.max_h; cfg.trim = c.trim; cfg.plug_db = c.plug_db; cfg.modes = c.modes;
+			cfg.hunt_lo = c.hunt_lo; cfg.hunt_hi = c.hunt_hi;
 			cfg_apply();
 			if (!cfg_store()) printf("cfg: storing the settings failed\n");
 			cfg_print("set");
@@ -1987,10 +1990,9 @@ static void cfg_window(void)
 #define HUNT_SHOW_EVERY  4
 #define HUNT_CLK_HZ      72000000U
 #define HUNT_W_BLOCK_MS  50
-// The weighted hunter shows the calibrated level itself, no baseline: the first LED from 50 dB,
-// the fourth from 100, the two between evenly (66.7, 83.3) (owner, 2026-12-18)
-#define HUNT_W_FIRST_Q8  (50 * 256)
-#define HUNT_W_STEP_Q8   ((100 - 50) * 256 / 3)
+// The weighted hunter shows the calibrated level itself, no baseline: the first LED from
+// cfg.hunt_lo dB, the fourth from cfg.hunt_hi, the two between evenly; 50 and 100 unless set
+// (owner, 2026-12-18). The ultrasound hunter keeps its baseline.
 
 // The weighted hunter's next level: HUNT_W_BLOCK_MS of capture; INT32_MIN if the button ended it
 static int32_t hunt_weighted_block(void)
@@ -2035,7 +2037,7 @@ static void hunter(void)
 	uint32_t t = ticks(), blocks = 0;
 	int32_t smooth = INT32_MIN, first = 0, base = 0, step = HUNT_STEP_Q8;
 	int shown = 0, ended = 0;
-	if (weighted) { first = HUNT_W_FIRST_Q8 - cal_q8(); step = HUNT_W_STEP_Q8; }   // in dBFS
+	if (weighted) { first = cfg.hunt_lo * 256 - cal_q8(); step = (cfg.hunt_hi - cfg.hunt_lo) * 256 / 3; }   // in dBFS
 	else led_set(LED_G, duty);                               // green: measuring the room
 	while (!ended && elapsed < (uint64_t)HUNT_MAX_MS * (clk_hz / 1000)) {
 		int32_t db;
