@@ -394,14 +394,15 @@ function messageBytes(url, withRecord) {
 
 function settingsPanel(run) {
   if (!('NDEFReader' in window)) return null;   // iPhone, desktop: no Web NFC
-  const dev = new URLSearchParams(location.search).has('dev');
+  // ?dev sticks to the phone (?nodev clears it): a tap opens the fob's address in a new tab without it
+  const q = new URLSearchParams(location.search);
+  if (q.has('dev')) store.set('dev', true);
+  if (q.has('nodev')) store.set('dev', false);
+  const dev = store.get('dev', false);
   if (!dev && !(run && run.format === 'G')) return null;   // only fobs that write format G take the record
   const d = document.createElement('details'); d.className = 'cfg';
   const h = (tag, props, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
   d.append(h('summary', { textContent: 'Fob settings' }));
-  // the address exactly as the fob writes it: tagmsg_parse looks for https://fob.mui.fi/# and keeps what
-  // follows, so not location.href, which carries ?dev or another host when the page is opened that way
-  if (location.hash.length > 1) store.set('log', 'https://fob.mui.fi/#' + location.hash.slice(1));
   const saved = Object.assign({}, DEFAULTS, store.get('set', {}));
   if (run && !run.none) saved.period = run.period;   // the fob says its own period
   const opt = (vals, cur, lab) => { const s = h('select', {}); for (const v of vals) s.append(h('option', { value: v, textContent: lab(v), selected: v == cur })); return s; };
@@ -456,10 +457,16 @@ function settingsPanel(run) {
     } finally { busy = false; }
   }
   const go = (withSettings) => () => {
-    if (!log) return say('Tap the fob once first, so this page has its log to write back.', 'bad');
-    const n = messageBytes(log, true), set = read();
+    // no log saved: the fob's address without '#' is not one it holds, so after the record it writes
+    // a fresh empty log (the old one is lost: ask first)
+    let back = log;
+    if (!back) {
+      if (!confirm('This phone has no copy of the fob\'s log. Write anyway? The fob then starts an empty log.')) return;
+      back = 'https://fob.mui.fi/';
+    }
+    const n = messageBytes(back, true), set = read();
     if (n > TAG_BYTES) return say(`The log is too long to write with the settings (${n} of ${TAG_BYTES} bytes).`, 'bad');
-    write(() => [{ recordType: 'url', data: log }, { recordType: 'mui.fi:c', data: record(set, true, withSettings) }],
+    write(() => [{ recordType: 'url', data: back }, { recordType: 'mui.fi:c', data: record(set, true, withSettings) }],
       'Click the fob\'s button four times: its bar blinks yellow slowly. Then hold the phone on its tip.',
       () => {
         if (withSettings) store.set('set', set);
@@ -499,6 +506,10 @@ function settingsPanel(run) {
 }
 
 function show() {
+  // the address exactly as the fob writes it, saved for writing back with a settings record (any
+  // format: every fob holds an older log until its first new run). tagmsg_parse looks for
+  // https://fob.mui.fi/# and keeps what follows, so not location.href, which may carry ?dev or another host
+  if (location.hash.length > 1) store.set('log', 'https://fob.mui.fi/#' + location.hash.slice(1));
   const frag = decodeURIComponent(location.hash.slice(1)), run = frag ? decode(frag) : null;
   // a tap during a run: the fob updates the length at every sample, so the last one ended at most a
   // period ago and the phone's own clock dates the run, to within that period (iPhones too; format G
