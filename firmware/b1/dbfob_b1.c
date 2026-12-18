@@ -1963,9 +1963,9 @@ static void cfg_window(void)
 // hearing (docs/ultrasound-hunter.md), to walk round and find what is loud for a cat. Any press
 // ends it, or HUNT_MAX_MS. A dosimeter run is stopped first, as a long press would.
 // With the setting TAGCFG_M_HUNT_W (docs/nfc-config.md) it follows the meter's weighted level
-// instead (A or C as set), to find what hums audibly: the meter's capture at 1.5 MHz and 24 MHz,
-// a level every HUNT_W_BLOCK_MS from dsp_take_dbfs_q8, through the same baseline, steps and
-// smoothing.
+// instead (A or C as set), to find what is loud: the meter's capture at 1.5 MHz and 24 MHz, a
+// level every HUNT_W_BLOCK_MS from dsp_take_dbfs_q8, calibrated, on a fixed scale (50 to 100 dB)
+// with the same smoothing.
 // The core runs at 72 MHz meanwhile, for a 4.5 MHz mic clock (72 / 16): the mic's own noise then
 // stays low up to about 68 kHz, where at the meter's clocks it rises from 25 or 45 kHz. Blocks of
 // 14.6 ms are captured and then processed (src/hunter.c), a few updates a second.
@@ -1987,6 +1987,10 @@ static void cfg_window(void)
 #define HUNT_SHOW_EVERY  4
 #define HUNT_CLK_HZ      72000000U
 #define HUNT_W_BLOCK_MS  50
+// The weighted hunter shows the calibrated level itself, no baseline: the first LED from 50 dB,
+// the fourth from 100, the two between evenly (66.7, 83.3) (owner, 2026-12-18)
+#define HUNT_W_FIRST_Q8  (50 * 256)
+#define HUNT_W_STEP_Q8   ((100 - 50) * 256 / 3)
 
 // The weighted hunter's next level: HUNT_W_BLOCK_MS of capture; INT32_MIN if the button ended it
 static int32_t hunt_weighted_block(void)
@@ -2029,9 +2033,10 @@ static void hunter(void)
 	}
 	uint64_t elapsed = 0;
 	uint32_t t = ticks(), blocks = 0;
-	int32_t smooth = INT32_MIN, first = 0, base = 0;
+	int32_t smooth = INT32_MIN, first = 0, base = 0, step = HUNT_STEP_Q8;
 	int shown = 0, ended = 0;
-	led_set(LED_G, duty);                                    // green: measuring the room
+	if (weighted) { first = HUNT_W_FIRST_Q8 - cal_q8(); step = HUNT_W_STEP_Q8; }   // in dBFS
+	else led_set(LED_G, duty);                               // green: measuring the room
 	while (!ended && elapsed < (uint64_t)HUNT_MAX_MS * (clk_hz / 1000)) {
 		int32_t db;
 		if (weighted) {
@@ -2047,7 +2052,7 @@ static void hunter(void)
 		// Exponential average in dB, the first block taken as it is
 		smooth = smooth == INT32_MIN ? db : smooth + (db - smooth) / HUNT_SMOOTH;
 		blocks++;
-		if (blocks <= HUNT_BASE_BLOCKS) {
+		if (!weighted && blocks <= HUNT_BASE_BLOCKS) {
 			base += db / HUNT_BASE_BLOCKS;
 			if (blocks < HUNT_BASE_BLOCKS) continue;
 			first = base + HUNT_ABOVE_Q8;
@@ -2059,13 +2064,15 @@ static void hunter(void)
 			continue;
 		}
 		if (blocks % HUNT_SHOW_EVERY) continue;
-		int n = smooth < first ? 0 : 1 + (smooth - first) / HUNT_STEP_Q8;
+		int n = smooth < first ? 0 : 1 + (smooth - first) / step;
 		shown = n > 4 ? 4 : n;
 		// Nothing above the floor: a short green blink about every 1.5 s says the mode is on
 		if (shown) leds_bar(shown, duty);
 		else led_set((blocks & 31) == 0 ? LED_G : LED_NONE, duty);
 #ifdef DBFOB_DEBUG_PRINTF
-		printf("hunt"); print_q8("dBFS", smooth); printf(" bar=%d\n", shown);
+		printf("hunt"); print_q8("dBFS", smooth);
+		if (weighted) print_q8(" dB", smooth + cal_q8());
+		printf(" bar=%d\n", shown);
 #endif
 		uint32_t now = ticks();
 		elapsed += now - t;
