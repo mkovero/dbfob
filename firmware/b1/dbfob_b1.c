@@ -728,6 +728,8 @@ static void spot_check(void)
 //   samples   0 = invalid, 1..62 = 37 + n dBA (1 = 38 or less), 63 = 100 dBA or more, or overload.
 //             Format H: 1..62 = 36.5 + 1.5 n dB (38 .. 129.5, 1 = 38 or less), 63 = 130 or more,
 //             or overload: the mic's whole range, in coarser steps.
+//   I only    (since 2026-12-18) after the weighting, the earplugs' allowance in dB as set (0..30),
+//             so the page shows "with earplugs" with the fob's own setting; the start follows.
 //             Format D (since 2026-12-13): after every TAG_LEN_EVERY samples two more digits, for
 //             those 10 periods: the cell under load (0 = none, else 700 + 20 n mV, 720..1960) and
 //             the MCU's temperature (0 = none, else n - 30 C, -29..+33). Format C has neither.
@@ -756,11 +758,13 @@ _Static_assert(TAG_CFG_BLOCK == TAG_END_BLOCK - 1, "the settings take the last u
 #define TAG_SPOT_N        5                                 // its digits: level (2), when (2), temperature
 #define TAG_SPOT_WHEN     2                                 // the first "when" digit
 #define TAG_WEIGHT        (TAG_SPOT + TAG_SPOT_N)           // message offset of the weighting digit
+#define TAG_PLUG          (TAG_WEIGHT + 1)                  // the earplugs' allowance in dB, as set (format I)
+#define TAG_START         (TAG_PLUG + 1)                    // message offset of the run's start
 #define TAG_START_N       4                                 // the run's start, minutes since 2026-01-01 UTC
-#define TAG_HEAD_N        (3 + TAG_SPOT_N + 1 + TAG_START_N)  // digits before the first sample
+#define TAG_HEAD_N        (3 + TAG_SPOT_N + 2 + TAG_START_N)  // digits before the first sample
 #define TAG_FIRST         (TAG_HDR + TAG_HEAD_N)            // message offset of the first sample
 // The message, with its 12 + TAG_HEAD_N fixed bytes and its terminator, has to fit in TAGMSG_MAX
-// with TAG_CFG_ROOM to spare. Digits, counting the groups' extra ones (801 in format G).
+// with TAG_CFG_ROOM to spare. Digits, counting the groups' extra ones (799 in format I).
 #define TAG_MAX_SAMPLES   (TAGMSG_MAX - TAG_CFG_ROOM - 13 - TAG_HEAD_N - (sizeof TAG_URL - 1))
 #define TAG_LEN_EVERY     10
 #define TAG_EXTRA         3                                  // after each group: the cell, the temperature, the raw level
@@ -907,13 +911,14 @@ static uint8_t tag_head(uint32_t at, uint32_t samples, int end)
 	case 11: return 0x04;
 	}
 	if (at < TAG_HDR) return TAG_URL[at - 12];
-	if (at == TAG_HDR) return 'H';
+	if (at == TAG_HDR) return 'I';
 	if (at == TAG_HDR + 1) return b64[cfg.period10];
 	if (at == TAG_HDR + 2) return b64[end];
 	if (at < TAG_WEIGHT) return tag_spot[at - TAG_SPOT];
 	if (at == TAG_WEIGHT) return b64[tag_w];
+	if (at == TAG_PLUG) return b64[cfg.plug_db];
 	if (tag_start_min == START_NONE) return '.';
-	return b64[tag_start_min >> 6 * (TAG_WEIGHT + TAG_START_N - at) & 63];
+	return b64[tag_start_min >> 6 * (TAG_START + TAG_START_N - 1 - at) & 63];
 }
 
 // Tag powered: change message bytes [at, at + n) to b, block by block. Each block is read back
@@ -952,7 +957,8 @@ static int tag_close(uint32_t samples, int end)
 	       tag_put(2, b, 2);                                  // the outer length last: the message is whole by then
 }
 
-// Tag powered: the format letter of the run it holds ('H' this one, 'G' with the spot's level in
+// Tag powered: the format letter of the run it holds ('I' this one, 'H' without the earplugs'
+// allowance, 'G' with the spot's level in
 // one digit and samples in 1 dB steps to 100, 'F' without the weighting and
 // the start, 'E' without the spot's temperature, 'D' without the raw level, 'C' without the cell and the temperature, 'B' as C with no fresh
 // spot, 'A' without the spot), 0 if none. Its spot goes into tag_spot.
@@ -962,9 +968,9 @@ static int tag_holds(void)
 	for (int i = 0; i < 3; i++) if (!tag_read(1 + i, b + 16 * i)) return 0;
 	if (b[0] != 0x03 || b[1] != 0xFF || b[4] != 0xC1) return 0;
 	uint8_t f = b[TAG_HDR];
-	if (f == 'H') for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = b[TAG_SPOT + i];
-	tag_w = f == 'H' ? ABC_VAL(b[TAG_WEIGHT]) & 3 : 0;          // older formats: dropped at the next run
-	return f >= 'A' && f <= 'H' ? f : 0;
+	if (f == 'I') for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = b[TAG_SPOT + i];
+	tag_w = f == 'I' ? ABC_VAL(b[TAG_WEIGHT]) & 3 : 0;          // older formats: dropped at the next run
+	return f >= 'A' && f <= 'I' ? f : 0;
 }
 _Static_assert(TAG_WEIGHT < 48, "the format, the spot and the weighting are in blocks 1-3");
 
@@ -985,7 +991,7 @@ static void tag_end_lost(void)
 }
 
 // Only H has the spot in this layout
-#define SPOT_KEEPS(f)     ((f) == 'H')
+#define SPOT_KEEPS(f)     ((f) == 'I')
 
 // Tag powered: an empty message with `end` and tag_spot; the rest of the message area zeroed
 static int tag_empty(int end)
@@ -1481,9 +1487,9 @@ static uint32_t dose_t0;
 static uint32_t dose_elapsed_s(void) { return dose.state == DOSE_ON ? rtc_cnt() - dose_t0 : dose.stopped_s; }
 static int dose_due(void) { return dose.state == DOSE_ON && rtc_cnt() - dose_t0 >= (uint32_t)dose.next * period_s(); }
 // Auto-off: the hours set, but never past a full tag (TAG_MAX_SAMPLES digits, less one group's
-// extras: 613 samples, 1.7 h at 10 s or 10.2 h at 60 s)
+// extras: 612 samples, 1.7 h at 10 s or 10.2 h at 60 s)
 #define TAG_RUN_SAMPLES   ((TAG_MAX_SAMPLES - TAG_EXTRA) * TAG_LEN_EVERY / TAG_GROUP)
-_Static_assert(TAG_RUN_SAMPLES == 613, "the page's MAX_SAMPLES (docs/index.html) must match");
+_Static_assert(TAG_RUN_SAMPLES == 612, "the page's MAX_SAMPLES (docs/index.html) must match");
 static uint32_t dose_max_s(void)
 {
 	uint32_t h = cfg.max_h * 3600UL, full = TAG_RUN_SAMPLES * period_s();
@@ -1593,14 +1599,15 @@ static void spot_log(const reading_t *r)
 	tag_power(1);
 	int held = tag_holds_tidy(), ok = 1, w = meter_weighting();
 	// An older format's spot has another layout: that run is left alone until the next one
-	int keeps = held == 'H', old = held && !keeps;
+	int keeps = held == 'I', old = held && !keeps;
 	if (keeps) {
 		for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = spot[i];
 		tag_w = TAG_W(TAG_W_RUN(), w);
-		uint8_t b[TAG_SPOT_N + 1];
+		uint8_t b[TAG_SPOT_N + 2];                            // the spot, the weighting, the earplugs as now set
 		for (int i = 0; i < TAG_SPOT_N; i++) b[i] = spot[i];
 		b[TAG_SPOT_N] = b64[tag_w];
-		ok = tag_put(TAG_SPOT, b, TAG_SPOT_N + 1);
+		b[TAG_SPOT_N + 1] = b64[cfg.plug_db];
+		ok = tag_put(TAG_SPOT, b, TAG_SPOT_N + 2);
 	} else if (!held) {
 		for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = spot[i];
 		tag_w = TAG_W(w, w);

@@ -21,7 +21,8 @@ The part after '#' (see docs/index.html, which draws it):
   B = both C, C = run A and spot C, D = run C and spot A) and the run's start in 4 digits, minutes since
   2026-01-01 00:00 UTC ('....' = the fob's clock was not set). Format H (2026-12-18): the spot's
   level in two digits (12 bits: 0 invalid, n / 2 dB, 4095 overloaded), so the spot has 5 digits,
-  and samples (and the raw level) on 1.5 dB steps: 36.5 + 1.5 n dB, 63 = 130 or more. Format B is C with the spot always old; format A, written
+  and samples (and the raw level) on 1.5 dB steps: 36.5 + 1.5 n dB, 63 = 130 or more. Format I
+  (2026-12-18) adds after the weighting the earplugs' allowance in dB as set on the fob. Format B is C with the spot always old; format A, written
   before 2026-12-12, has no spot check.
 """
 import datetime, math, struct, sys
@@ -59,15 +60,16 @@ def main():
     if '#' in a:
         f = a.split('#', 1)[1]
         period = ABC.index(f[1]) * 10
-        head = 3 if f[0] == 'A' else 7 if f[0] == 'F' else 12 if f[0] == 'G' else 13 if f[0] == 'H' else 6
-        H = f[0] == 'H'
+        head = 3 if f[0] == 'A' else 7 if f[0] == 'F' else 12 if f[0] == 'G' else 13 if f[0] == 'H' else 14 if f[0] == 'I' else 6
+        H = f[0] in 'HI'
+        plug = ABC.index(f[9]) if f[0] == 'I' and len(f) > 9 and f[9] in ABC else 12
         lvl = (lambda v: 36.5 + 1.5 * v) if H else (lambda v: 37 + v)
         top = 130 if H else 100
         sp = 1 if H else 0                          # the spot's extra level digit
-        w = ABC.index(f[7 + sp]) & 3 if f[0] in 'GH' and len(f) > 7 + sp and f[7 + sp] in ABC else 0
+        w = ABC.index(f[7 + sp]) & 3 if f[0] in 'GHI' and len(f) > 7 + sp and f[7 + sp] in ABC else 0
         if f[0] != 'A' and all(c in ABC for c in f[3:6 + sp]):
             v, at = ABC.index(f[3]), ABC.index(f[4 + sp]) * 64 + ABC.index(f[5 + sp])
-            fresh = f[0] in 'CDEFGH' and not at & 2048
+            fresh = f[0] in 'CDEFGHI' and not at & 2048
             at &= 2047
             u = f' dB{"AC"[(w & 1) ^ (w >> 1)]}'
             if H:
@@ -76,14 +78,15 @@ def main():
             else:
                 lv = 'invalid' if v == 0 else f'{37 + v}{"+" if v == 63 else ""}' + u
             when = 'not during this run' if at == 2047 else f'during the run, after {at} samples ({at * period / 3600:.2f} h)'
-            tv = ABC.index(f[6 + sp]) if f[0] in 'FGH' and f[6 + sp] in ABC else 0
+            tv = ABC.index(f[6 + sp]) if f[0] in 'FGHI' and f[6 + sp] in ABC else 0
             print(f'last spot check: {lv}, {when}' + (f', {tv - 30} C' if tv else '') + (', under a minute old' if fresh else ''))
         elif f[0] != 'A':
             print('no spot check yet')
         unit = 'dBA'
-        if f[0] in 'GH':
+        if f[0] in 'GHI':
             unit = 'dBC' if w & 1 else 'dBA'
-            st = f[8 + sp:12 + sp]
+            st0 = 8 + sp + (f[0] == 'I')
+            st = f[st0:st0 + 4]
             if all(c in ABC for c in st):
                 m = 0
                 for c in st: m = m * 64 + ABC.index(c)
@@ -93,13 +96,13 @@ def main():
                 print(f'weighting {unit[2]}, start time unknown (the clock was not set)')
         levels, extras = [], []                    # extras: (after sample, cell mV, temp C, raw dBA)
         body = f[head:]
-        g = 13 if f[0] in 'EFGH' else 12
+        g = 13 if f[0] in 'EFGHI' else 12
         for i, c in enumerate(body):
             if c not in ABC: break                         # '.' = not written
-            if f[0] in 'DEFGH' and i % g >= 10:
+            if f[0] in 'DEFGHI' and i % g >= 10:
                 if i % g == g - 1:
                     cv, tv = ABC.index(body[i - g + 11]), ABC.index(body[i - g + 12])
-                    rv = ABC.index(c) if f[0] in 'EFGH' else 0
+                    rv = ABC.index(c) if f[0] in 'EFGHI' else 0
                     extras.append((len(levels), 700 + 20 * cv if cv else None, tv - 30 if tv else None,
                                    lvl(rv) if rv else None))
                 continue
@@ -112,16 +115,16 @@ def main():
         if valid:
             laeq = 10 * math.log10(sum(10 ** (l / 10) for l in valid) / len(valid))
             hours = len(levels) * period / 3600
-            for name, off in (('bare ear', 0), ('with plugs', 12)):
+            for name, off in (('bare ear', 0), (f'with plugs, {plug} dB', plug)):
                 print(f'L{unit[2]}eq {laeq - off:.1f} {unit}  dose {100 * 10 ** ((laeq - off - 85) / 10) * hours / 8:.1f} %  ({name})'
                       + ('  (C-weighted: not the regulation dose)' if unit == 'dBC' else ''))
             print(f'min {min(valid):g}  max {max(valid):g} {unit}' + (f'  (top code = {top} or more)' if max(valid) >= lvl(63) else ''))
         if extras:
-            print('cell under load, temperature' + (', level before / after the rattle filter' if f[0] in 'EFGH' else '')
+            print('cell under load, temperature' + (', level before / after the rattle filter' if f[0] in 'EFGHI' else '')
                   + ', each over the 10 samples before:')
             for n, c, t, r in extras:
                 line = f'  {n * period / 3600:5.2f} h  {"-" if c is None else f"{c / 1000:.2f}"} V  {"-" if t is None else t} C'
-                if f[0] in 'EFGH':
+                if f[0] in 'EFGHI':
                     lv = [l for l in levels[max(0, n - 10):n] if l is not None]
                     after = 10 * math.log10(sum(10 ** (l / 10) for l in lv) / len(lv)) if lv else None
                     line += f'  {"-" if r is None else r} / {"-" if after is None else f"{after:.0f}"} {unit}'
