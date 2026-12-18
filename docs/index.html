@@ -94,8 +94,10 @@
 //       Format E: as D, with a third digit after every 10: the level of those 10 before the
 //       fob's key-rattle filter, coded as a sample (keys knocking on the case taken out).
 //       Format F: as E, with a fourth spot digit: the fob's temperature then (0 = none, else n - 30 C).
-//       Format G: as F, then the weighting (A = dBA, B = dBC) and 4 digits: the run's start in minutes
-//       since 2026-01-01 00:00 UTC, most significant first ('....' = the fob's clock was not set).
+//       Format G: as F, then the weighting and 4 digits: the run's start in minutes since 2026-01-01
+//       00:00 UTC, most significant first ('....' = the fob's clock was not set). Weighting digit v:
+//       bit 0 the run's (1 = C; with no run, the spot's), bit 1 set when the spot's differs from the
+//       run's. So A: both A, B: both C, C: run A and spot C, D: run C and spot A.
 const ABC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const PLUG_DB = 12, CRIT = 85, DAY_S = 8 * 3600;
 const ENDS = ['still running when read', 'stopped by hand', 'stopped by itself', 'stopped: cell low', 'no run yet',
@@ -121,7 +123,9 @@ function decode(frag) {
   // extras: { at: samples before, cell V, temp C, raw: the level before the rattle filter (E) }
   let cw = false, start = null;
   if (f === 'G') {
-    cw = frag[7] === 'B';
+    const w = ABC.indexOf(frag[7]) & 3;
+    cw = !!(w & 1);
+    if (spot) spot.cw = !!((w & 1) ^ (w >> 1));
     const m = [...frag.slice(8, 12)].map(c => ABC.indexOf(c));
     if (m.every(d => d >= 0)) start = EPOCH + 60000 * m.reduce((a, d) => a * 64 + d, 0);
   }
@@ -264,7 +268,7 @@ function render(run) {
   if (!frag) { add('p', '', 'Tap the fob with a phone after a dosimeter run to see the night here.'); return; }
   if (!run) { add('p', '', 'This address does not hold a run this page can read. The fob may be newer than the page.'); return; }
   // the spot check: first and large while it is fresh (under a minute old), else a line after the run
-  const U = run.cw ? 'dB(C)' : 'dB(A)';
+  const U = run.cw ? 'dB(C)' : 'dB(A)', SU = run.spot && run.spot.cw ? 'dB(C)' : 'dB(A)';   // the spot's own
   const sp = run.spot, band = l => BANDS.find(([hi]) => l <= hi)[1], lv = l => l >= 100 ? '100+' : l;
   let oldSpot = null;
   if (sp && sp.fresh && sp.level !== null) {
@@ -275,12 +279,12 @@ function render(run) {
     line('num ' + band(sp.level), lv(sp.level));
     const len = String(lv(sp.level)).length;
     if (len > 2) now.lastChild.style.fontSize = `min(${Math.floor(140 / len)}vw, 46svh)`;   // 100+ fits the width
-    line('unit ' + band(sp.level), U);
+    line('unit ' + band(sp.level), SU);
     if (sp.temp !== null) line('temp', sp.temp + ' °C');
     document.querySelector('main').before(now);
   } else if (sp) {
     oldSpot = Object.assign(document.createElement('p'), { className: 'spot', textContent: sp.level === null
-      ? 'Last spot check: no valid reading' : `Last spot check ${lv(sp.level)} ${U}` +
+      ? 'Last spot check: no valid reading' : `Last spot check ${lv(sp.level)} ${SU}` +
         (sp.temp != null ? `, ${sp.temp} °C` : '') });
   }
   const done = () => { if (oldSpot) out.append(oldSpot); };
@@ -316,7 +320,8 @@ function render(run) {
   cap.innerHTML = `<i style="border-color:var(--level)"></i>${U}` + (run.cw ? '' :
     '<i style="border-color:var(--dose)"></i>for bare ear' +
     '<i style="border-color:var(--dose);border-top-style:dashed"></i>with earplugs') +
-    (run.spot && run.spot.at !== null && run.spot.level !== null ? ' &nbsp;◆ last spot check' : '');
+    (run.spot && run.spot.at !== null && run.spot.level !== null
+      ? ' &nbsp;◆ last spot check' + (!!run.spot.cw !== !!run.cw ? ` (${SU})` : '') : '');
   fig.append(cap);
   if (run.extras.length) {
     const f2 = add('figure');
