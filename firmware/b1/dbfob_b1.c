@@ -767,6 +767,7 @@ _Static_assert(TAG_CFG_BLOCK == TAG_END_BLOCK - 1, "the settings take the last u
 #define END_AUTO_OFF      2
 #define END_LOW_BATTERY   3
 #define END_NONE          4
+#define END_LOST          5               // still marked running at a power-on: the run was cut off
 #define SPOT_NOT_IN_RUN   2047
 #define SPOT_OLD          2048
 #define SPOT_FRESH_MS     60000
@@ -918,6 +919,15 @@ static int tag_put(uint32_t at, const uint8_t *b, uint32_t n)
 	return ok;
 }
 
+// Tag powered: message byte `at`
+static int tag_get(uint32_t at, uint8_t *b)
+{
+	uint8_t blk[16];
+	if (!tag_read(1 + at / 16, blk)) return 0;
+	*b = blk[at % 16];
+	return 1;
+}
+
 // Tag powered: the lengths for `samples`, how the run ended, and the terminator after the message
 static int tag_close(uint32_t samples, int end)
 {
@@ -942,6 +952,22 @@ static int tag_holds(void)
 	return f >= 'A' && f <= 'G' ? f : 0;
 }
 _Static_assert(TAG_HDR >= 16 && TAG_SPOT + TAG_SPOT_N - 1 < 32, "the format and the spot are in block 2");
+
+// At power-on no run goes on (a run does not survive a reset), so a log still marked running was
+// cut off: the cell taken out, or the bench supply switched off (board 1, 2026-12-13). Marked as
+// such, or the page keeps calling it running. Its lengths are left: they followed every sample
+// (G) or the last group (older formats), so the log reads as far as it was written.
+static void tag_end_lost(void)
+{
+	tag_power(1);
+	int f = tag_holds();
+	uint8_t e;
+	if (f >= 'B' && tag_get(TAG_HDR + 2, &e) && e == b64[END_RUNNING]) {
+		e = b64[END_LOST];
+		printf("tag: the run in the tag (format %c) was cut off: %s\n", f, tag_put(TAG_HDR + 2, &e, 1) ? "marked" : "marking failed");
+	}
+	tag_power(0);
+}
 
 // F and G have the spot in the same place, as four digits
 #define SPOT_KEEPS(f)     ((f) == 'F' || (f) == 'G')
@@ -2156,6 +2182,7 @@ int main(void)
 		tag_demo_short();
 #endif
 		spot_age();
+		tag_end_lost();
 		tag_url_dump();
 #ifdef CLOCK_AT_BUILD
 		if (!clock_set()) {                                   // make CLOCK=1: the clock without a phone

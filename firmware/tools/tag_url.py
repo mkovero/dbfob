@@ -92,7 +92,7 @@ def main():
                 continue
             v = ABC.index(c)
             levels.append(None if v == 0 else 37 + v)
-        ends = ('running when read', 'stopped by long press', 'auto-off', 'low battery', 'no run yet')
+        ends = ('running when read', 'stopped by long press', 'auto-off', 'low battery', 'no run yet', 'cut off (power lost)')
         print(f'a sample every {period} s, {len(levels)} samples, {len(levels) * period / 3600:.2f} h, '
               f'{ends[ABC.index(f[2])]}')
         valid = [l for l in levels if l is not None]
