@@ -365,7 +365,9 @@ function crc16(b) {   // CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, no reflec
 // the most samples a run may hold: the fob keeps its message within 840 bytes (803 digits after
 // the head, room left for the settings record) and clamps the auto-off to 615 samples
 const MAX_SAMPLES = 615;
-const maxHours = period => Math.max(1, Math.min(24, Math.floor(MAX_SAMPLES * period / 3600)));
+// how long a run can last: the auto-off, or the tag's room at this period (the fob clamps to it)
+const runS = (period, hours) => Math.min(hours * 3600, MAX_SAMPLES * period);
+const every = v => v < 60 ? v + ' s' : v / 60 + ' min';
 
 // the 13-byte payload; flags bit 0: the time is valid, bit 1: the settings are valid
 function record(set, withTime, withSettings) {
@@ -375,7 +377,7 @@ function record(set, withTime, withSettings) {
   if (withTime) for (let i = 0; i < 4; i++) b[2 + i] = t >>> 8 * i & 255;
   if (withSettings) {
     b[6] = set.period / 10;
-    b[7] = Math.min(set.hours, maxHours(set.period));
+    b[7] = set.hours;                               // the fob stops earlier when the tag is full
     b[8] = Math.round(set.trim * 10) & 255;
     b[9] = set.plug;
     b[10] = (set.cw ? 1 : 0) | (set.hunt ? 2 : 0);
@@ -409,27 +411,40 @@ function settingsPanel(run) {
   if (run && !run.none) saved.period = run.period;   // the fob says its own period
   const opt = (vals, cur, lab) => { const s = h('select', {}); for (const v of vals) s.append(h('option', { value: v, textContent: lab(v), selected: v == cur })); return s; };
   const f = {
-    period: opt([10, 20, 30, 60, 120, 300, 600], saved.period, v => v < 60 ? v + ' s' : v / 60 + ' min'),
+    period: opt([10, 20, 30, 60, 120, 300, 600], saved.period, every),
     hours: opt([1, 2, 4, 6, 8, 10, 12, 16, 24], saved.hours, v => v + ' h'),
     plug: opt([0, 5, 8, 10, 12, 15, 20, 25, 30], saved.plug, v => v + ' dB'),
     cw: opt([0, 1], saved.cw, v => v ? 'C' : 'A'),
     hunt: opt([0, 1], saved.hunt, v => v ? 'what the meter hears' : 'ultrasound'),
     trim: h('input', { type: 'number', step: 0.1, min: -12.7, max: 12.7, value: saved.trim }),
   };
+  // the auto-off: hours past what the tag holds at this period are greyed out, and the last choice
+  // is "when the tag is full" (24 h in the record: the fob stops at the tag's room)
+  const full = h('option', { value: 24 });
+  f.hours.append(full);
+  const cap = h('p', { className: 'note' });
+  const fitHours = () => {
+    const per = +f.period.value, room = MAX_SAMPLES * per;
+    for (const o of f.hours.options) if (o !== full) o.disabled = +o.value * 3600 > room;
+    full.textContent = `when the tag is full (${hm(room)})`;
+    full.hidden = room >= 24 * 3600;                // the tag outlasts the longest auto-off
+    const sel = f.hours.selectedOptions[0], h24 = [...f.hours.options].find(o => o.value == 24 && o !== full);
+    if (full.hidden) { if (sel === full) h24.selected = true; }
+    else if (!sel || sel.disabled || sel === h24) full.selected = true;
+    cap.textContent = `The fob measures all the time; each point of the log is the average over ${every(per)}. ` +
+      `At ${every(per)} the tag holds ${hm(Math.min(room, 24 * 3600))}.`;
+  };
+  f.period.onchange = fitHours;
+  fitHours();
   const row = (text, input) => h('label', {}, h('span', { textContent: text }), input);
   const form = h('div', {},
-    row('Sample period', f.period), row('Stops by itself after', f.hours),
+    row('Log every', f.period), cap, row('Stops by itself after', f.hours),
     row('Earplugs take off', f.plug), row('Weighting', f.cw), row('Hunter finds', f.hunt));
   if (dev) form.append(row('Calibration trim, dB', f.trim));
   const msg = h('p', { className: 'msg' });
   const say = (text, cls = '') => { msg.textContent = text; msg.className = 'msg ' + cls; };
   const read = () => ({ period: +f.period.value, hours: +f.hours.value, plug: +f.plug.value, cw: +f.cw.value,
                         hunt: +f.hunt.value, trim: dev ? Math.max(-12.7, Math.min(12.7, +f.trim.value || 0)) : saved.trim });
-  const fit = () => {
-    const s = read(), m = maxHours(s.period);
-    say(s.hours > m ? `At ${s.period} s the tag holds ${m} h: the fob will stop after ${m} h.` : '');
-  };
-  f.period.onchange = f.hours.onchange = fit;
   const log = store.get('log', null);
   let busy = false;
   // records() is called again every REFRESH_MS until a tap takes the write: the record's time is
@@ -487,7 +502,9 @@ function settingsPanel(run) {
         if (bad) return say('Bad record written. Lift the phone away: the fob should flash red twice and change nothing.', 'ok');
         if (withSettings) store.set('set', set);
         store.set('clock', Date.now());
-        say('Written. Lift the phone away and watch the fob: green twice, it took them; red twice, it did not.', 'ok');
+        const what = withSettings ? `${set.cw ? 'C' : 'A'} weighting, log every ${every(set.period)}, stops after ` +
+          `${hm(runS(set.period, set.hours))}, earplugs ${set.plug} dB, and the clock` : 'the clock';
+        say(`Written: ${what}. Lift the phone away and watch the fob: green twice, it took them; red twice, it did not.`, 'ok');
       });
   };
   const setClock = h('button', { textContent: 'Set clock', onclick: go(false) });
