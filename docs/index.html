@@ -72,7 +72,7 @@
   <p class="note">Nothing leaves your phone: the readings are in the part of the address after <code>#</code>, which a
     browser never sends to a server, and this page loads nothing else. The fob is a hobby device, not a certified
     dosimeter: treat the numbers as an indication.
-    <a href="https://github.com/mkovero/dbfob">About the project</a>.</p>
+    <a href="https://github.com/mkovero/dbfob">About the project</a>.<span id="devlink"></span></p>
 </main>
 <script>
 'use strict';
@@ -400,10 +400,6 @@ function messageBytes(url, withRecord) {
 
 function settingsPanel(run) {
   if (!('NDEFReader' in window)) return null;   // iPhone, desktop: no Web NFC
-  // ?dev sticks to the phone (?nodev clears it): a tap opens the fob's address in a new tab without it
-  const q = new URLSearchParams(location.search);
-  if (q.has('dev')) store.set('dev', true);
-  if (q.has('nodev')) store.set('dev', false);
   const dev = store.get('dev', false);
   if (!dev && !(run && run.format === 'G')) return null;   // only fobs that write format G take the record
   const d = document.createElement('details'); d.className = 'cfg';
@@ -539,6 +535,24 @@ function settingsPanel(run) {
     try { await r.scan({ signal: ctl.signal }); } catch (e) { say(`No scan: ${e.message}`, 'bad'); }
   } }));
   return d;
+}
+
+// ?dev sticks to the phone (?nodev clears it): a tap opens the fob's address in a new tab without it.
+// The footer's quiet "dev" link flips it too, and reloads with the same log.
+{
+  const q = new URLSearchParams(location.search);
+  if (q.has('dev')) store.set('dev', true);
+  if (q.has('nodev')) store.set('dev', false);
+  if ('NDEFReader' in window) {
+    const on = store.get('dev', false), a = document.createElement('a');
+    Object.assign(a, { href: '#', textContent: on ? 'dev off' : 'dev',
+      title: on ? 'Developer tools are on for this phone until turned off here'
+                : 'Developer tools: settings for any fob, calibration trim, tag dump. Stays on for this phone until turned off',
+      onclick: e => { e.preventDefault(); store.set('dev', !on);
+        if (location.search) location.replace(location.pathname + location.hash); else location.reload(); } });
+    a.style.cssText = 'margin-left:.8em;opacity:.6;font-size:.8em';
+    document.getElementById('devlink').append(' ', a);
+  }
 }
 
 function show() {
