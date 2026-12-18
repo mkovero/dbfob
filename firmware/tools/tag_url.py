@@ -17,7 +17,8 @@ The part after '#' (see docs/index.html, which draws it):
   temperature (0 none, else n - 30 C). Format E (2026-12-15) adds a third: the level of those 10
   before the key-rattle filter, coded as a sample. Format F (2026-12-15) adds a fourth spot digit:
   the fob's temperature at the spot check (0 none, else n - 30 C). Format G (2026-12-17) adds after
-  the spot the meter's weighting (A = A, B = C) and the run's start in 4 digits, minutes since
+  the spot the weighting (bit 0: the run's, 1 = C; bit 1: the spot's differs; so A = both A,
+  B = both C, C = run A and spot C, D = run C and spot A) and the run's start in 4 digits, minutes since
   2026-01-01 00:00 UTC ('....' = the fob's clock was not set). Format B is C with the spot always old; format A, written
   before 2026-12-12, has no spot check.
 """
@@ -57,11 +58,12 @@ def main():
         f = a.split('#', 1)[1]
         period = ABC.index(f[1]) * 10
         head = 3 if f[0] == 'A' else 7 if f[0] == 'F' else 12 if f[0] == 'G' else 6
+        w = ABC.index(f[7]) & 3 if f[0] == 'G' and len(f) > 7 and f[7] in ABC else 0
         if f[0] != 'A' and all(c in ABC for c in f[3:6]):
             v, at = ABC.index(f[3]), ABC.index(f[4]) * 64 + ABC.index(f[5])
             fresh = f[0] in 'CDEFG' and not at & 2048
             at &= 2047
-            lv = 'invalid' if v == 0 else f'{37 + v}{"+" if v == 63 else ""} dBA'
+            lv = 'invalid' if v == 0 else f'{37 + v}{"+" if v == 63 else ""} dB{"AC"[(w & 1) ^ (w >> 1)]}'
             when = 'not during this run' if at == 2047 else f'during the run, after {at} samples ({at * period / 3600:.2f} h)'
             tv = ABC.index(f[6]) if f[0] in 'FG' and f[6] in ABC else 0
             print(f'last spot check: {lv}, {when}' + (f', {tv - 30} C' if tv else '') + (', under a minute old' if fresh else ''))
@@ -69,7 +71,7 @@ def main():
             print('no spot check yet')
         unit = 'dBA'
         if f[0] == 'G':
-            unit = 'dBC' if f[7] == 'B' else 'dBA'
+            unit = 'dBC' if w & 1 else 'dBA'
             st = f[8:12]
             if all(c in ABC for c in st):
                 m = 0

@@ -778,6 +778,13 @@ _Static_assert(TAG_CFG_BLOCK == TAG_END_BLOCK - 1, "the settings take the last u
 static uint32_t tag_start_min = START_NONE;               // the run's start for tag_head, if the clock is set
 static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 static uint8_t tag_spot[TAG_SPOT_N] = { '.', '.', '.', '.' };   // what tag_head writes as the spot check
+// Format G's weighting digit: bit 0 the run's weighting (1 = C), bit 1 set if the spot check's
+// differs from the run's. So 'A' = both A and 'B' = both C, as before; 'C' = run A, spot C;
+// 'D' = run C, spot A. With no run in the tag, bit 0 is the spot's. Kept in step with the tag
+// by tag_holds.
+static uint8_t tag_w;
+#define TAG_W(run_c, spot_c) ((run_c) | ((run_c) != (spot_c)) << 1)
+#define TAG_W_RUN()          (tag_w & 1)
 // a base64url digit's value (the fob only writes valid ones)
 // '_' (0x5f) sorts between 'Z' and 'a', so it is tested first
 #define ABC_VAL(c) ((c) == '_' ? 63 : (c) == '-' ? 62 : (c) >= 'a' ? (c) - 'a' + 26 : (c) >= 'A' ? (c) - 'A' : (c) - '0' + 52)
@@ -898,7 +905,7 @@ static uint8_t tag_head(uint32_t at, uint32_t samples, int end)
 	if (at == TAG_HDR + 1) return b64[cfg.period10];
 	if (at == TAG_HDR + 2) return b64[end];
 	if (at < TAG_WEIGHT) return tag_spot[at - TAG_SPOT];
-	if (at == TAG_WEIGHT) return b64[meter_weighting()];
+	if (at == TAG_WEIGHT) return b64[tag_w];
 	if (tag_start_min == START_NONE) return '.';
 	return b64[tag_start_min >> 6 * (TAG_WEIGHT + TAG_START_N - at) & 63];
 }
@@ -949,9 +956,10 @@ static int tag_holds(void)
 	if (b1[0] != 0x03 || b1[1] != 0xFF || b1[4] != 0xC1) return 0;
 	uint8_t f = b2[TAG_HDR - 16];
 	if (f == 'F' || f == 'G') for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = b2[TAG_SPOT - 16 + i];
+	tag_w = f == 'G' ? ABC_VAL(b2[TAG_WEIGHT - 16]) & 3 : 0;     // older formats: A
 	return f >= 'A' && f <= 'G' ? f : 0;
 }
-_Static_assert(TAG_HDR >= 16 && TAG_SPOT + TAG_SPOT_N - 1 < 32, "the format and the spot are in block 2");
+_Static_assert(TAG_HDR >= 16 && TAG_WEIGHT < 32, "the format, the spot and the weighting are in block 2");
 
 // At power-on no run goes on (a run does not survive a reset), so a log still marked running was
 // cut off: the cell taken out, or the bench supply switched off (board 1, 2026-12-13). Marked as
@@ -989,8 +997,11 @@ static int dose_log_start(void)                           // an empty run in the
 {
 	tag_power(1);
 	int held = tag_holds();
+	int spot_c = (tag_w & 1) ^ (tag_w >> 1);                    // the kept spot's weighting
 	if (!SPOT_KEEPS(held)) for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = '.';   // an older layout: its spot is dropped
 	else if (tag_spot[0] != '.') tag_spot[1] = tag_spot[2] = b64[63];     // taken before this run, old
+	if (tag_spot[0] == '.') spot_c = meter_weighting();
+	tag_w = TAG_W(meter_weighting(), spot_c);
 	int ok = tag_empty(END_RUNNING);
 	tag_power(0);
 	return ok;
@@ -1560,10 +1571,21 @@ static void spot_log(const reading_t *r)
 	if (t10 != INT32_MIN) { tv = (t10 + (t10 < 0 ? -5 : 5)) / 10 + 30; tv = tv < 1 ? 1 : tv > 63 ? 63 : tv; }
 	uint8_t spot[TAG_SPOT_N] = { tag_level(r), b64[when >> 6 & 63], b64[when & 63], b64[tv] };
 	tag_power(1);
-	int held = tag_holds_tidy(), ok = 1, old = held && !SPOT_KEEPS(held);
-	for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = spot[i];
-	if (SPOT_KEEPS(held)) ok = tag_put(TAG_SPOT, spot, TAG_SPOT_N);
-	else if (!held) ok = tag_empty(END_NONE);
+	int held = tag_holds_tidy(), ok = 1, w = meter_weighting();
+	// F has no weighting digit, so it takes only an A-weighted spot
+	int keeps = held == 'G' || (held == 'F' && !w), old = held && !keeps;
+	if (keeps) {
+		for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = spot[i];
+		tag_w = TAG_W(TAG_W_RUN(), w);
+		uint8_t b[TAG_SPOT_N + 1];
+		for (int i = 0; i < TAG_SPOT_N; i++) b[i] = spot[i];
+		b[TAG_SPOT_N] = b64[tag_w];
+		ok = tag_put(TAG_SPOT, b, held == 'G' ? TAG_SPOT_N + 1 : TAG_SPOT_N);
+	} else if (!held) {
+		for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = spot[i];
+		tag_w = TAG_W(w, w);
+		ok = tag_empty(END_NONE);
+	}
 	tag_power(0);
 	spot_fresh_ms = !old && ok ? SPOT_FRESH_MS : 0;
 	printf("tag: spot %c%c%c%c %s\n", spot[0], spot[1], spot[2], spot[3], old ? "not written (an older run is in the tag)" : ok ? "written" : "write failed");
@@ -1895,6 +1917,7 @@ static int cfg_from_tag(uint32_t t_gone)
 	}
 	if (!tag_own_layout(&t)) {
 		for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = '.';
+		tag_w = TAG_W(meter_weighting(), meter_weighting());
 		if (!tag_empty(END_NONE)) printf("cfg: writing an empty message failed\n");
 		printf("cfg: no log of ours in the tag (or too long), an empty one written\n");
 	}
