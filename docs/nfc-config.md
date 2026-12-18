@@ -18,7 +18,7 @@ Web NFC writes whole NDEF messages only. It cannot reach the NT3H2111's SRAM or 
 
 ## The flow
 
-1. A tap opens the page as now. It shows the run, plus a **Fob settings** button on Android. The button is greyed out while a run is going (end `A`), because the fob writes the tag every period then and the two writes would collide.
+1. A tap opens the page as now. It shows the run, plus a **Fob settings** button on Android. If the log says a run is going (end `A`) the page only warns: the fob itself refuses the window during a run (four clicks blink red), because it writes the tag every period then and the two writes would collide. A log can't stay at `A` after a reset: at power-on the fob changes a running end to `F`, cut off (since 2026-12-18), and the samples up to the cut stay good.
 2. The page first stores its own address, which is the whole log, in `localStorage`. Then it calls `NDEFReader.write()` with two records:
    1. the URL record, byte for byte the address the page was opened with, so a tap still opens the page and the log survives;
    2. the settings record (below).
