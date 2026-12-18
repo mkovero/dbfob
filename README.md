@@ -15,11 +15,11 @@ dbfob is an open-hardware sound level indicator sized for a keyring. It exists b
 | Part | State |
 |---|---|
 | [Board B1](hardware/b1/README.md) | 5 assembled boards from JLCPCB, arrived 2026-11-26: 10.5 × 78.5 mm, one AAA cell on the back, a boost converter, a CH32L103, a Knowles SPH0655 mic and an NT3H2111 NFC tag. Board 1 passes bring-up ([log](hardware/b1/README.md#bring-up)): starts from 0.57 V, Standby 19 µA at 1.5 V, the button and a phone tap wake it, and phones read the tag (with a 22–27 pF antenna trim). Open: supply ripple, boards 2–5. |
-| [Firmware](firmware/README.md#rev-b-b1-port) | Spot check, continuous dosimeter with its log in the NFC tag, ultrasound hunter. The dosimeter draws 7.6 mA, about 61 mAh per 8 h night. Tested: a 5.7 h run on the bench, the button during a run, the low-battery end, and the 8 h auto-off on a keyring fob. Key rattle on a keyring was measured in two commutes: about 1 dB, less than which pocket the fob is in, so it is not filtered. |
+| [Firmware](firmware/README.md#rev-b-b1-port) | Spot check, continuous dosimeter with its log in the NFC tag, ultrasound hunter. The dosimeter draws 7.6 mA, about 61 mAh per 8 h night. Tested: a 5.7 h run on the bench, the button during a run, the low-battery end, and the 8 h auto-off on a keyring fob. Key rattle on a keyring was measured in two commutes: about 1 dB, less than which pocket the fob is in, so it is not filtered. Settings and the clock can be written from an Android phone over NFC (tried on board 1, [plan and results](docs/nfc-config.md)). |
 | [Case](hardware/b1/case/README.md) | A round stick in three parts (front, back, cell door), printed in FDM without supports. Works, with the fob carried on a keyring. |
-| [Phone page](docs/index.html) | No app: the run travels in the tag's address, drawn by a static page. Shows the dose with and without plugs, the level over the night, the cell voltage and the fob's temperature every 10 minutes, and a fresh spot check full screen. |
+| [Phone page](docs/index.html) | No app: the run travels in the tag's address, drawn by a static page. Shows the dose with and without plugs, the level over the night, the cell voltage and the fob's temperature every 10 minutes, and a fresh spot check full screen. On Android (Chrome, Web NFC) it also sets the fob's clock, so a run shows clock times, and its settings: logging period, auto-off, earplug allowance, A or C weighting, what the hunter finds. |
 
-Next steps: calibration against a reference meter (with the mic foam fitted), then the temperature reading. See [Next](#next).
+With the mic foam fitted, the fob matches the owner's reference meter closely (2026-12-18; without the foam it read about 5 dB high). Next step: the temperature reading. See [Next](#next).
 
 ## How it works
 
@@ -138,9 +138,10 @@ hardware/, hardware/case/, firmware/   rev A: KiCad project, case, CH32V003 firm
 - [x] Dosimeter at 7.6 mA; cell voltage and temperature in the log; button during a run, 8 h auto-off and the low-battery end confirmed.
 - [x] Case printed (FDM); a fob in it runs from an AAA on a keyring.
 - [x] Key rattle: recorded, a filter built and tried, then left out: over a commute the keys add about 1 dB, the pocket up to 5, and a filter could hide real impulses ([firmware/README.md](firmware/README.md#rev-b-b1-port)).
+- [x] Settings and the clock from the phone over NFC (Web NFC on Android, a four-click write window on the fob); C weighting as an option ([docs/nfc-config.md](docs/nfc-config.md)). Still to see: a night run with the clock set.
 - [ ] Check the fob's temperature reading against a thermometer; see how cold nights affect the cell.
 - [ ] Supply ripple at the mic; bring up boards 2–5.
-- [ ] Calibration: against a reference meter at 85–105 dBA, in the case and hand-held, written up so anyone can repeat it with a known-good meter.
+- [ ] Calibration: against a reference meter at 85–105 dBA, in the case and hand-held, written up so anyone can repeat it with a known-good meter. First check done: with the mic foam fitted, board 3 matches the owner's meter closely (2026-12-18); readings side by side at several levels are still to be written down.
 - [ ] Occlusion (pocket) detection for the dosimeter: two fobs side by side read up to 5 dB apart depending on pocket and fabric layers.
 - [ ] Get a batch into a venue and see if people use them.
 
