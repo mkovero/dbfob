@@ -736,6 +736,10 @@ static void spot_check(void)
 //             Format E (since 2026-12-15) adds a third: the level of those periods before the
 //             key-rattle filter (../src/rattle.c), coded as a sample (their mean, over the valid
 //             ones; 63 if any overloaded). Without the filter (RATTLE=0) it is the level itself.
+//   J         (since 2026-12-19) the extras only after every 60 samples (an hour at 60 s), and two
+//             of them: the cell and the temperature, over those 60 periods. The raw level is
+//             gone (the rattle filter stays off, so it was the samples' own mean). A run holds
+//             771 samples, 12.8 h at 60 s, against 612.
 // The message is one NDEF URI record in long form, so its two length fields sit at fixed places
 // in block 1. A sample rewrites one 16-byte block (4.5 ms in the EEPROM), with the terminator
 // after it. Since 2026-12-17 the lengths follow every sample too (block 1: about 500 writes a
@@ -764,10 +768,10 @@ _Static_assert(TAG_CFG_BLOCK == TAG_END_BLOCK - 1, "the settings take the last u
 #define TAG_HEAD_N        (3 + TAG_SPOT_N + 2 + TAG_START_N)  // digits before the first sample
 #define TAG_FIRST         (TAG_HDR + TAG_HEAD_N)            // message offset of the first sample
 // The message, with its 12 + TAG_HEAD_N fixed bytes and its terminator, has to fit in TAGMSG_MAX
-// with TAG_CFG_ROOM to spare. Digits, counting the groups' extra ones (799 in format I).
+// with TAG_CFG_ROOM to spare. Digits, counting the groups' extra ones (799 in format J).
 #define TAG_MAX_SAMPLES   (TAGMSG_MAX - TAG_CFG_ROOM - 13 - TAG_HEAD_N - (sizeof TAG_URL - 1))
-#define TAG_LEN_EVERY     10
-#define TAG_EXTRA         3                                  // after each group: the cell, the temperature, the raw level
+#define TAG_LEN_EVERY     60
+#define TAG_EXTRA         2                                  // after each group: the cell, the temperature
 #define TAG_GROUP         (TAG_LEN_EVERY + TAG_EXTRA)
 // The three-byte length form is only valid from 255 up, so a shorter run is padded to this many
 // samples with '.', which the page takes as "not written".
@@ -911,7 +915,7 @@ static uint8_t tag_head(uint32_t at, uint32_t samples, int end)
 	case 11: return 0x04;
 	}
 	if (at < TAG_HDR) return TAG_URL[at - 12];
-	if (at == TAG_HDR) return 'I';
+	if (at == TAG_HDR) return 'J';
 	if (at == TAG_HDR + 1) return b64[cfg.period10];
 	if (at == TAG_HDR + 2) return b64[end];
 	if (at < TAG_WEIGHT) return tag_spot[at - TAG_SPOT];
@@ -957,7 +961,9 @@ static int tag_close(uint32_t samples, int end)
 	       tag_put(2, b, 2);                                  // the outer length last: the message is whole by then
 }
 
-// Tag powered: the format letter of the run it holds ('I' this one, 'H' without the earplugs'
+#define SPOT_KEEPS(f)     ((f) == 'I' || (f) == 'J')   // the same head; the tag is rewritten whole at a run's start
+// Tag powered: the format letter of the run it holds ('J' this one, 'I' with groups of 10 and the
+// raw level, 'H' without the earplugs'
 // allowance, 'G' with the spot's level in
 // one digit and samples in 1 dB steps to 100, 'F' without the weighting and
 // the start, 'E' without the spot's temperature, 'D' without the raw level, 'C' without the cell and the temperature, 'B' as C with no fresh
@@ -968,9 +974,9 @@ static int tag_holds(void)
 	for (int i = 0; i < 3; i++) if (!tag_read(1 + i, b + 16 * i)) return 0;
 	if (b[0] != 0x03 || b[1] != 0xFF || b[4] != 0xC1) return 0;
 	uint8_t f = b[TAG_HDR];
-	if (f == 'I') for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = b[TAG_SPOT + i];
-	tag_w = f == 'I' ? ABC_VAL(b[TAG_WEIGHT]) & 3 : 0;          // older formats: dropped at the next run
-	return f >= 'A' && f <= 'I' ? f : 0;
+	if (SPOT_KEEPS(f)) for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = b[TAG_SPOT + i];
+	tag_w = SPOT_KEEPS(f) ? ABC_VAL(b[TAG_WEIGHT]) & 3 : 0;     // older formats: dropped at the next run
+	return f >= 'A' && f <= 'J' ? f : 0;
 }
 _Static_assert(TAG_WEIGHT < 48, "the format, the spot and the weighting are in blocks 1-3");
 
@@ -991,7 +997,6 @@ static void tag_end_lost(void)
 }
 
 // Only H has the spot in this layout
-#define SPOT_KEEPS(f)     ((f) == 'I')
 
 // Tag powered: an empty message with `end` and tag_spot; the rest of the message area zeroed
 static int tag_empty(int end)
@@ -1487,9 +1492,9 @@ static uint32_t dose_t0;
 static uint32_t dose_elapsed_s(void) { return dose.state == DOSE_ON ? rtc_cnt() - dose_t0 : dose.stopped_s; }
 static int dose_due(void) { return dose.state == DOSE_ON && rtc_cnt() - dose_t0 >= (uint32_t)dose.next * period_s(); }
 // Auto-off: the hours set, but never past a full tag (TAG_MAX_SAMPLES digits, less one group's
-// extras: 612 samples, 1.7 h at 10 s or 10.2 h at 60 s)
+// extras: 771 samples, 2.1 h at 10 s or 12.8 h at 60 s)
 #define TAG_RUN_SAMPLES   ((TAG_MAX_SAMPLES - TAG_EXTRA) * TAG_LEN_EVERY / TAG_GROUP)
-_Static_assert(TAG_RUN_SAMPLES == 612, "the page's MAX_SAMPLES (docs/index.html) must match");
+_Static_assert(TAG_RUN_SAMPLES == 771, "the page's MAX_SAMPLES (docs/index.html) must match");
 static uint32_t dose_max_s(void)
 {
 	uint32_t h = cfg.max_h * 3600UL, full = TAG_RUN_SAMPLES * period_s();
@@ -1552,8 +1557,8 @@ static uint32_t dose_logged_samples(void)
 	return d - TAG_EXTRA * (d / TAG_GROUP);
 }
 
-// One sample into the tag; after every TAG_LEN_EVERY of them also `extra` (the cell, the
-// temperature and the raw level digits). Then the terminator and the lengths: the sample's block
+// One sample into the tag; after every TAG_LEN_EVERY of them also `extra` (the cell and the
+// temperature digits). Then the terminator and the lengths: the sample's block
 // and block 1 are written, a second block only where the terminator moves into the next.
 static void dose_log_sample(const reading_t *r, const uint8_t extra[TAG_EXTRA])
 {
@@ -1599,7 +1604,7 @@ static void spot_log(const reading_t *r)
 	tag_power(1);
 	int held = tag_holds_tidy(), ok = 1, w = meter_weighting();
 	// An older format's spot has another layout: that run is left alone until the next one
-	int keeps = held == 'I', old = held && !keeps;
+	int keeps = SPOT_KEEPS(held), old = held && !keeps;
 	if (keeps) {
 		for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = spot[i];
 		tag_w = TAG_W(TAG_W_RUN(), w);
@@ -1642,9 +1647,7 @@ static struct {
 	int32_t pcm_peak;
 	uint32_t cell_max, cell_min, vdd_min;                    // the supply, read once a second under load
 	uint32_t g_cell, g_cell_n;                               // over the tag's group of TAG_LEN_EVERY periods:
-	int32_t g_temp, g_temp_n;                                // the cell and the temperature, for their digits,
-	uint64_t g_raw_ms;                                       // and the level before the rattle filter
-	uint32_t g_raw_n, g_raw_overload;
+	int32_t g_temp, g_temp_n;                                // the cell and the temperature, for their digits
 } per;
 
 static void per_clear(void)
@@ -1653,7 +1656,7 @@ static void per_clear(void)
 	per.cell_max = 0; per.cell_min = per.vdd_min = UINT32_MAX;
 }
 
-static void group_clear(void) { per.g_cell = per.g_cell_n = 0; per.g_temp = per.g_temp_n = 0; per.g_raw_ms = 0; per.g_raw_n = per.g_raw_overload = 0; }
+static void group_clear(void) { per.g_cell = per.g_cell_n = 0; per.g_temp = per.g_temp_n = 0; }
 
 static void per_take(void)                                 // with the DMA interrupt off or the capture stopped
 {
@@ -1737,24 +1740,15 @@ static void dose_period(void)
 		rattle_ticks = 0;
 	}
 #endif
-	if (!r.invalid) {
-		m.energy = raw_energy;
-		per.g_raw_ms += dsp_mean_square(&m); per.g_raw_n++;
-		per.g_raw_overload |= r.overload;
-	}
+	(void)raw_energy;
 	per_clear();
-	uint8_t extra[TAG_EXTRA] = { 'A', 'A', 'A' };            // 0 = none
+	uint8_t extra[TAG_EXTRA] = { 'A', 'A' };                 // 0 = none
 	uint32_t cell = per.g_cell_n ? per.g_cell / per.g_cell_n : 0;
 	int32_t t10 = per.g_temp_n ? per.g_temp / per.g_temp_n : INT32_MIN;
 	if (cell >= CELL_ABSENT_MV) { int v = ((int)cell - 700 + 10) / 20; extra[0] = b64[v < 1 ? 1 : v > 63 ? 63 : v]; }
 	if (t10 != INT32_MIN) { int v = (t10 + (t10 < 0 ? -5 : 5)) / 10 + 30; extra[1] = b64[v < 1 ? 1 : v > 63 ? 63 : v]; }
-	if (per.g_raw_n) {                                        // the raw level over the group's valid periods
-		reading_t g = { .ms = 0, .overload = (int)per.g_raw_overload, .invalid = 0 };
-		g.dba = dsp_ms_dbfs_q8(per.g_raw_ms / per.g_raw_n) + cal_q8();
-		extra[2] = tag_level(&g);
-	}
 	if ((dose_logged_samples() + 1) % TAG_LEN_EVERY == 0) {
-		printf("dose_group cell=%lu temp_c10=%ld raw=%c\n", (unsigned long)cell, (long)t10, extra[2]);
+		printf("dose_group cell=%lu temp_c10=%ld\n", (unsigned long)cell, (long)t10);
 		group_clear();
 	}
 	dose_log_sample(&r, extra);
