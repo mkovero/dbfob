@@ -266,8 +266,22 @@ To check on the first run (all marked `BRINGUP` in `b1/dbfob_b1.c`): which clock
 - **Key rattle filter (B1): off by default (2026-12-17).** Built, tested on the bench and in two commutes; the keys add about 1 dB to a commute and the pocket up to 5, so it stays out (`RATTLE=1` to try it).
 - Die temperature against a thermometer (one-point factory calibration, read 27–28 °C on a bench at room temperature; 12 °C in a backpack outdoors).
 - **Calibration with the mic foam fitted: matches the owner's meter (2026-12-18, owner's report).** Without the foam, board 3 read about 5 dB over the meter in the tape test (77 against 72 dBA slow). With foam over the tip it reads very close to the meter. No trim needed so far; the settings record's trim (±12.7 dB in 0.1 dB steps, `?dev`) is there if a fob needs it. Readings side by side at a few levels are still to be written down.
-- Board #2 still runs 88dcd00 (rattle filter on, `_` misread in the spot's "when"); reflash it with main. Board 3 is on main (2026-12-18).
+- Boards #2 and 3 run c8b0835 (format H, 2026-12-18); format I (the earplugs' allowance in the tag, 320391f) is built but not flashed yet. Board 1 has an older debug build.
 - Storing calibration constants in flash, instead of setting them at compile time.
 - Pocket (occlusion) detection.
 - A clip heuristic beyond the PCM-peak flag, which is not validated as a safeguard.
 - Logarithmic brightness mapping.
+
+### Wishes (owner, 2026-12-19)
+
+- **Stored spot checks.** Keep up to 10 spot checks, each with its time, and let the tap page step through them (newest first). Today the tag holds only the last one.
+  - Without the clock set, a spot's time is unknown. Keeping "minutes since power-on" would be possible, but only valid until the cell comes out.
+  - Room: each spot takes 5 digits of level, temperature and weighting, plus 4 digits of time: 90 digits for 10. That is about 7 groups, 70 samples off the 612, unless the list only takes room when it holds something. NT3H2111 has no more user memory to borrow.
+  - Open: how a spot is kept. It could be every spot check, the list rolling over, or a gesture (say, a long press within the result's blink) that keeps the one just shown.
+- **Settings during a run.** Today four clicks during a run are refused: settings wait until the run ends, and a stopped run is easily forgotten. Wished: the fob pauses the run when the yellow window opens and carries on by itself when it closes, written or not.
+  - Changes that keep the tag's layout (trim, earplugs, auto-off, hunter) apply and the run goes on, with a gap the length of the window. Samples during the gap are invalid (code 0).
+  - A new period or weighting cannot share a run with the old one. Either the window ends the run and starts a new one with the new settings, or those two wait until the next run. To decide.
+- **A run that carries on.** A long press that starts the meter again before the run's time limit is up should continue the same run, not start from scratch.
+  - The time between is filled with invalid samples, so the time axis and the dose stay right. That needs the clock set; without it, the run starts afresh as today.
+  - Also after the cell has been out (end code F), the run could be picked up from the tag. The fob would then rebuild the dose from the tag's 1.5 dB codes, as its exact levels in RAM are lost.
+  - Open: how to start a fresh run on purpose within the limit. A choice on the page, or a different gesture.
