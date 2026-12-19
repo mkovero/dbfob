@@ -100,6 +100,8 @@
 //       Samples and the raw-level extra: 1..62 = 36.5 + 1.5 n dB, 63 = 130 or more.
 //       Format I (since 2026-12-18): as H, with one more digit after the weighting: the earplugs'
 //       allowance as set, 0..30 dB. The start is at 10..13 and the samples from 14.
+//       Format J (since 2026-12-19): as I, but the groups are 60 samples and then 2 digits, the cell and
+//       the temperature averaged over those 60 periods (no raw level: the rattle filter is off).
 //       Format G: as F, then the weighting and 4 digits: the run's start in minutes since 2026-01-01
 //       00:00 UTC, most significant first ('....' = the fob's clock was not set). Weighting digit v:
 //       bit 0 the run's (1 = C; with no run, the spot's), bit 1 set when the spot's differs from the
@@ -113,11 +115,11 @@ const EPOCH = Date.UTC(2026, 0, 1);   // the fob's clock: seconds (record) or mi
 
 function decode(frag) {
   const f = frag[0];
-  if (!'ABCDEFGHI'.includes(f)) return null;
+  if (!'ABCDEFGHIJ'.includes(f)) return null;
   // H: the mic's whole range. Samples 1..62 = 36.5 + 1.5 n dB, 63 = 130 or more; its spot level in two
   // digits, 12 bits of half dB. Before H: samples 37 + n dB, 63 = 100 or more; the spot level one digit.
-  const H = 'HI'.includes(f), top = H ? 130 : 100, smp = v => v === 0 ? null : v === 63 ? top : H ? 36.5 + 1.5 * v : 37 + v;
-  const spotN = f === 'A' ? 0 : H ? 5 : 'FG'.includes(f) ? 4 : 3, wgt = 'GHI'.includes(f), pl = f === 'I' ? 1 : 0;
+  const H = 'HIJ'.includes(f), top = H ? 130 : 100, smp = v => v === 0 ? null : v === 63 ? top : H ? 36.5 + 1.5 * v : 37 + v;
+  const spotN = f === 'A' ? 0 : H ? 5 : 'FG'.includes(f) ? 4 : 3, wgt = 'GHIJ'.includes(f), pl = 'IJ'.includes(f) ? 1 : 0;
   const head = 3 + spotN + (wgt ? 5 + pl : 0);
   if (frag.length < head) return null;
   const p = ABC.indexOf(frag[1]), e = ABC.indexOf(frag[2]);
@@ -147,22 +149,24 @@ function decode(frag) {
     if (m.every(d => d >= 0)) start = EPOCH + 60000 * m.reduce((a, d) => a * 64 + d, 0);
   }
   // extras: { at: samples before, cell V, temp C, raw: the level before the rattle filter (E on) }
-  const levels = [], extras = [], body = frag.slice(head), g = 'EFGHI'.includes(f) ? 13 : 12;
+  // groups: gn samples, then gx extras (cell, temperature, and from E to I the raw level). J: 60 + 2.
+  const gn = f === 'J' ? 60 : 10, gx = !'DEFGHIJ'.includes(f) ? 0 : 'EFGHI'.includes(f) ? 3 : 2, g = gn + gx;
+  const levels = [], extras = [], body = frag.slice(head);
   for (let i = 0; i < body.length; i++) {
     const v = ABC.indexOf(body[i]);
     if (v < 0) break;
-    if ('DEFGHI'.includes(f) && i % g >= 10) {
+    if (gx && i % g >= gn) {
       if (i % g === g - 1) {
-        const c = ABC.indexOf(body[i - g + 11]), t = ABC.indexOf(body[i - g + 12]);
-        extras.push({ at: levels.length, cell: c ? (700 + 20 * c) / 1000 : null, temp: t ? t - 30 : null,
-                      raw: g === 13 ? smp(v) : undefined });
+        const c = ABC.indexOf(body[i - g + gn + 1]), t = ABC.indexOf(body[i - g + gn + 2]);
+        extras.push({ at: levels.length, n: gn, cell: c ? (700 + 20 * c) / 1000 : null, temp: t ? t - 30 : null,
+                      raw: gx === 3 ? smp(v) : undefined });
       }
       continue;
     }
     levels.push(smp(v));
   }
   return { period: p * 10, end: ENDS[e] || 'ended', running: e === 0, none: e === 4, spot, levels, extras,
-           continuous: 'DEFGHI'.includes(f), cw, start, format: f, top, fine: H, plug, plugKnown: !!pl };
+           continuous: 'DEFGHIJ'.includes(f), cw, start, group: gn, format: f, top, fine: H, plug, plugKnown: !!pl };
 }
 
 function stats(run) {
@@ -269,7 +273,7 @@ function chart2(run, st) {
     svg.append(el('text', { x: x(i * xstep), y: H - B + 15, 'text-anchor': 'middle' },
       tick(run, i, xstep, xmax)));
   for (const [k, yk, c] of [['cell', yv, 'var(--cell)'], ['temp', yt, 'var(--temp)']]) {
-    const pts = run.extras.filter(e => e[k] !== null).map(e => `${x((e.at - 5) * run.period / 3600).toFixed(1)},${yk(e[k]).toFixed(1)}`);
+    const pts = run.extras.filter(e => e[k] !== null).map(e => `${x((e.at - e.n / 2) * run.period / 3600).toFixed(1)},${yk(e[k]).toFixed(1)}`);
     if (pts.length > 1) svg.append(el('polyline', { points: pts.join(' '), fill: 'none', stroke: c, 'stroke-width': 1.6, 'stroke-linejoin': 'round' }));
     pts.forEach(p => { const [cx, cy] = p.split(','); svg.append(el('circle', { cx, cy, r: 2, fill: c })); });
   }
@@ -347,7 +351,8 @@ function render(run) {
     f2.append(chart2(run, st));
     const c2 = document.createElement('figcaption'); c2.className = 'key';
     c2.innerHTML = '<i style="border-color:var(--cell)"></i>battery (V)' +
-      '<i style="border-color:var(--temp)"></i>temperature (°C), over 10 min';
+      '<i style="border-color:var(--temp)"></i>temperature (°C), ' +
+      `averaged over ${hm(run.group * run.period).replace(/^1 h 00$/, 'an hour')}`;
     f2.append(c2);
   }
   const raws = run.extras.filter(e => e.raw != null);
@@ -355,7 +360,7 @@ function render(run) {
     // the 10-sample groups' levels with and without the filter, over the groups that have both
     let sr = 0, sf = 0;
     for (const e of raws) {
-      const lv = run.levels.slice(Math.max(0, e.at - 10), e.at).filter(l => l !== null);
+      const lv = run.levels.slice(Math.max(0, e.at - e.n), e.at).filter(l => l !== null);
       if (!lv.length) continue;
       sr += 10 ** (e.raw / 10);
       sf += lv.reduce((a, l) => a + 10 ** (l / 10), 0) / lv.length;
@@ -389,7 +394,7 @@ function crc16(b) {   // CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, no reflec
 
 // the most samples a run may hold: the fob keeps its message within 840 bytes (803 digits after
 // the head, room left for the settings record) and clamps the auto-off to 615 samples
-const MAX_SAMPLES = 612;   // TAG_RUN_SAMPLES in the fob (format I's head, 26 bytes kept free for a version 2 record)
+const MAX_SAMPLES = 771;   // TAG_RUN_SAMPLES in the fob (format J: (799 - 2) * 60 / 62)
 // how long a run can last: the auto-off, or the tag's room at this period (the fob clamps to it)
 const runS = (period, hours) => Math.min(hours * 3600, MAX_SAMPLES * period);
 const every = v => v < 60 ? v + ' s' : v / 60 + ' min';
@@ -429,7 +434,7 @@ function messageBytes(url, withRecord) {
 function settingsPanel(run) {
   if (!('NDEFReader' in window)) return null;   // iPhone, desktop: no Web NFC
   const dev = store.get('dev', false);
-  if (!dev && !(run && 'GHI'.includes(run.format))) return null;   // only fobs that write format G or later take the record
+  if (!dev && !(run && 'GHIJ'.includes(run.format))) return null;   // only fobs that write format G or later take the record
   const d = document.createElement('details'); d.className = 'cfg';
   const h = (tag, props, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
   d.append(h('summary', { textContent: 'Fob settings' }));
@@ -437,7 +442,7 @@ function settingsPanel(run) {
   // what the tag says about the fob's settings wins over what this phone last wrote: the period (any
   // run), the weighting (G on) and the earplugs (I)
   if (run && !run.none) saved.period = run.period;
-  if (run && 'GHI'.includes(run.format)) saved.cw = run.none && run.spot ? +!!run.spot.cw : +run.cw;
+  if (run && 'GHIJ'.includes(run.format)) saved.cw = run.none && run.spot ? +!!run.spot.cw : +run.cw;
   if (run && run.plugKnown) saved.plug = run.plug;
   const opt = (vals, cur, lab) => { const s = h('select', {}); for (const v of vals) s.append(h('option', { value: v, textContent: lab(v), selected: v == cur })); return s; };
   const f = {
@@ -484,7 +489,7 @@ function settingsPanel(run) {
   fitHunt();
   if (dev) form.append(row('Calibration trim, dB', f.trim));
   // the tag carries the period, the weighting (G on) and the earplugs (I): the rest is the phone's memory
-  const known = !run || run.none ? [] : ['the period', ...('GHI'.includes(run.format) ? ['the weighting'] : []),
+  const known = !run || run.none ? [] : ['the period', ...('GHIJ'.includes(run.format) ? ['the weighting'] : []),
     ...(run.plugKnown ? ['the earplugs'] : [])];
   form.append(h('p', { className: 'note', textContent: (known.length ? `This fob's tag gives ${known.join(', ').replace(/, ([^,]*)$/, ' and $1')}. ` : '') +
     'The others show what this phone last wrote, which may not be what this fob has.' }));
@@ -614,7 +619,7 @@ function show() {
   // a tap during a run: the fob updates the length at every sample, so the last one ended at most a
   // period ago and the phone's own clock dates the run, to within that period (iPhones too; format G
   // only: older fobs updated it every 10 samples)
-  if (run && 'GHI'.includes(run.format) && run.running && run.start == null && run.levels.length)
+  if (run && 'GHIJ'.includes(run.format) && run.running && run.start == null && run.levels.length)
     run.start = Date.now() - run.levels.length * run.period * 1000;
   render(run);
   const p = settingsPanel(run);
