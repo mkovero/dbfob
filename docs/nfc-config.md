@@ -18,7 +18,7 @@ Web NFC writes whole NDEF messages only. It cannot reach the NT3H2111's SRAM or 
 
 ## The flow
 
-1. A tap opens the page as now. It shows the run, plus a **Fob settings** button on Android. If the log says a run is going (end `A`) the page only warns: the fob itself refuses the window during a run (four clicks blink red), because it writes the tag every period then and the two writes would collide. A log can't stay at `A` after a reset: at power-on the fob changes a running end to `F`, cut off (since 2026-12-18), and the samples up to the cut stay good.
+1. A tap opens the page as now. It shows the run, plus a **Fob settings** button on Android. Since 2026-12-20 (fob f6ab6fc) the window also opens during a run: the run's tag writes wait while it is open, the run carries on when it closes, and the window's periods are a gap (code 0) in the log. During a run the fob keeps the period (the page greys it out), the run keeps the weighting it started with (a new one applies to spot checks and the hunter), and the time limit counts from the run's start, gaps included. Before that the fob refused the window during a run and the page only warned. A log can't stay at `A` after a reset: at power-on the fob changes a running end to `F`, cut off (since 2026-12-18), and the samples up to the cut stay good.
 2. The page first stores its own address, which is the whole log, in `localStorage`. Then it calls `NDEFReader.write()` with two records:
    1. the URL record, byte for byte the address the page was opened with, so a tap still opens the page and the log survives;
    2. the settings record (below).
@@ -44,7 +44,7 @@ Chosen by the owner on 2026-12-17, over a PIN in the record or an HMAC-signed re
 - So whoever changes the settings has the fob in hand. That is about what NFC range demands anyway, and there is no secret to store, leak or forget, and no crypto in the firmware.
 - **Gesture:** four clicks, confirmed by the owner on 2026-12-17. Taken already: double click (spot check), triple click (the dose), long press (run), click and then hold 2 s (hunter). The click counter (up to three now) has to count to four, so a triple click waits one more `CLICK_GAP_MS` (400 ms) before showing the dose.
 - **During the window** the fob stays awake at the meter's clock: it polls FD, blinks yellow slowly, and checks the button (a click closes the window early). That is a few mA for at most a minute.
-- **Not during a run:** four clicks during a run do nothing, or show red twice, so a run's tag writes cannot collide with the phone's.
+- **During a run** (changed 2026-12-20): at first four clicks during a run showed red twice, so a run's tag writes could not collide with the phone's. Now they open the window and the run's writes wait for it to close; see step 1 above. The page's dose, like the fob's, counts measured time only, so the gap adds nothing.
 - **This makes the FD wake from Standby unnecessary:** an ordinary read tap never wakes the fob, so reading the log costs nothing.
 
 ### Maybe also: lock the tag outside the window

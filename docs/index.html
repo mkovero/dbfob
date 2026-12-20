@@ -55,6 +55,9 @@
   details.cfg { margin: 20px 0 0; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
   details.cfg summary { cursor: pointer; font-weight: 650; }
   .cfg label { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 10px 0; }
+  .cfg label[hidden] { display: none; }
+  .cfg label span { flex: none; }
+  .cfg label select { min-width: 0; max-width: 60%; }
   .cfg select, .cfg input { font: inherit; background: #000; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
   .cfg input { width: 6em; }
   .cfg button { font: inherit; font-weight: 650; background: #1d1c19; color: var(--fg); border: 1px solid var(--line);
@@ -177,8 +180,11 @@ function stats(run) {
   s.laeq = 10 * Math.log10(mean);
   s.max = Math.max(...valid);
   s.top = valid.filter(l => l >= run.top).length;
-  s.dose = 100 * 10 ** ((s.laeq - CRIT) / 10) * s.seconds / DAY_S;
-  s.plug = 100 * 10 ** ((s.laeq - run.plug - CRIT) / 10) * s.seconds / DAY_S;
+  // the dose counts measured time only: a gap (a settings window, a stretch stopped, a low cell) adds
+  // nothing, as in the chart's dose line and, since f6ab6fc, the fob's own dose
+  const t = valid.length * run.period;
+  s.dose = 100 * 10 ** ((s.laeq - CRIT) / 10) * t / DAY_S;
+  s.plug = 100 * 10 ** ((s.laeq - run.plug - CRIT) / 10) * t / DAY_S;
   return s;
 }
 
@@ -314,7 +320,8 @@ function render(run) {
   const st = stats(run);
   if (run.running) add('p', 'running', `Dosimeter running, ${hm(st.seconds)} so far`);
   if (!st.valid) { add('p', '', st.n ? 'The run holds no valid readings.' : 'The run has no samples yet. Tap again in a few minutes.'); done(); return; }
-  document.getElementById('sub').textContent = `A run of ${hm(st.seconds)}, ${run.end}.`;
+  document.getElementById('sub').textContent = `A run of ${hm(st.seconds)}, ${run.end}.` +
+    (run.end === ENDS[1] && run.start != null ? ' A long press let go before 5 s carries it on, within its time limit.' : '');
   const cls = st.dose >= 100 ? 'bad' : st.dose >= 50 ? 'warn' : 'ok';
   if (run.cw) add('p', 'verdict', `${st.laeq.toFixed(0)} dB(C) on average${run.running ? ' so far' : ''}`);
   else add('p', 'verdict ' + cls, `${pct(st.dose)} % of a day's noise allowance${run.running ? ' so far' : ''}`);
@@ -326,7 +333,7 @@ function render(run) {
   const missing = st.n - st.valid;
   const facts4 = [[st.laeq.toFixed(0) + '|' + U, 'average'],
                   [(st.max >= run.top ? run.top + '+' : st.max) + '|' + U, run.continuous ? 'loudest' : 'loudest sampled'],
-                  [hm(st.seconds), run.continuous && missing ? `measured, ${hm(missing * run.period)} missing` : 'measured']];
+                  [hm((run.continuous ? st.valid : st.n) * run.period), run.continuous && missing ? `measured, ${hm(missing * run.period)} not` : 'measured']];
   if (!run.continuous) facts4.push([st.valid + (st.valid < st.n ? ' of ' + st.n : ''), 'samples']);
   if (facts4.length === 3) { facts.classList.add('three'); facts.style.gridTemplateColumns = 'repeat(3, 1fr)'; }
   for (const [v, k] of facts4) {
@@ -473,10 +480,23 @@ function settingsPanel(run) {
   };
   f.period.onchange = fitHours;
   fitHours();
+  // since f6ab6fc the fob takes settings during a run, with the window's periods a gap in the log; it
+  // keeps the run's period (the log has one), and the run keeps the weighting it started with
+  const inRun = !!(run && run.running);
+  if (inRun) {
+    f.period.disabled = true;
+    cap.textContent = `The period can't change during a run. ` + cap.textContent.replace(/^The fob measures all the time; [^.]*\. /, '');
+  }
   const row = (text, input) => h('label', {}, h('span', { textContent: text }), input);
   const form = h('div', {},
     row('Log every', f.period), cap, row('Stops by itself after', f.hours),
     row('Earplugs take off', f.plug), row('Weighting', f.cw), row('Hunter finds', f.hunt));
+  if (inRun) {
+    const note = t => h('p', { className: 'note', textContent: t });
+    f.hours.closest('label').after(note('During a run the time limit counts from the run\'s start, gaps included: ' +
+      'one already past ends the run at the next period.'));
+    f.cw.closest('label').after(note('A run keeps the weighting it started with; a new one applies to spot checks and the hunter.'));
+  }
   // the weighted hunter's scale: shown only when it is chosen; the top at least 12 dB over the bottom
   const huntRows = [row('First LED at', f.huntLo), row('All four LEDs at', f.huntHi)];
   form.append(...huntRows);
@@ -566,10 +586,8 @@ function settingsPanel(run) {
     if (!log) return say('No log saved on this phone.', 'bad');
     write(() => [{ recordType: 'url', data: log }], 'Hold the phone on the fob\'s tip.', () => say('The log is back on the tag.', 'ok'));
   } });
-  // the log can be stale (a run cut off by a flat cell never says it stopped), and the fob refuses
-  // the window by itself during a run (four clicks blink red), so this only warns
-  if (run && run.running)
-    say('The log says a run is going. If it is, stop it first: during a run four clicks blink red and the fob takes no settings.');
+  if (inRun)
+    say('A run is going. Four clicks still open the window; the run carries on when it closes, with the window\'s minutes a gap in the log.');
   const set = store.get('clock', null);
   const age = set ? Math.floor((Date.now() - set) / 86400000) : null;
   d.append(form, h('div', {}, setClock, send, restore), msg,
@@ -577,6 +595,12 @@ function settingsPanel(run) {
       : `This phone set the fob's clock ${age ? age + (age > 1 ? ' days' : ' day') + ' ago' : 'today'}. `) +
       'The clock drifts by up to about 15 minutes a day, so set it again before a night that matters. ' +
       'If the phone is pulled away during a write, the tag can lose the log: Restore the log puts it back.' }));
+  d.append(h('details', {}, h('summary', { textContent: 'The fob\'s button' }), ...[
+    'Double click: a spot check. Triple click: the dose so far.',
+    'Long press: during a run, stops it and keeps it. With no run going it acts when let go: before 5 s it carries a stopped run on ' +
+      '(clock set, within its time limit), held 5 s until the whole bar lights it starts a new one, held past 8 s it does nothing.',
+    'Four clicks: the window for this page, 60 s; a fifth press closes it.',
+    'Click, then hold: the hunter. Refused during a run (red twice).'].map(t => h('p', { className: 'note', textContent: t }))));
   if (dev) d.append(h('button', { textContent: 'Write a bad record', onclick: go(true, true) }));
   if (dev) d.append(h('button', { textContent: 'Read the tag', onclick: async () => {
     const r = new NDEFReader(), ctl = new AbortController();
