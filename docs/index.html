@@ -180,7 +180,7 @@ function stats(run) {
   s.laeq = 10 * Math.log10(mean);
   s.max = Math.max(...valid);
   s.top = valid.filter(l => l >= run.top).length;
-  // the dose counts valid samples only: a gap (a settings window, a stretch stopped) adds nothing, as in
+  // the dose counts valid samples only: a gap (a settings window, the hunter, a stretch stopped) adds nothing, as in
   // the chart's dose line. The fob (f6ab6fc) also counts a measured but invalid period as time; the tag
   // writes both as code 0, so the two differ when a run has invalid periods (rare)
   const t = valid.length * run.period;
@@ -601,7 +601,7 @@ function settingsPanel(run) {
     'Long press: during a run, stops it and keeps it. With no run going it acts when let go: before 5 s it carries a stopped run on ' +
       '(clock set, within its time limit), held 5 s until the whole bar lights it starts a new one, held past 8 s it does nothing.',
     'Four clicks: the window for this page, 60 s; a fifth press closes it.',
-    'Click, then hold: the hunter. Refused during a run (red twice).'].map(t => h('p', { className: 'note', textContent: t }))));
+    'Click, then hold: the hunter. During a run it pauses the run, which carries on afterwards; the hunter\'s time is a gap in the log.'].map(t => h('p', { className: 'note', textContent: t }))));
   if (dev) d.append(h('button', { textContent: 'Write a bad record', onclick: go(true, true) }));
   if (dev) d.append(h('button', { textContent: 'Read the tag', onclick: async () => {
     const r = new NDEFReader(), ctl = new AbortController();
