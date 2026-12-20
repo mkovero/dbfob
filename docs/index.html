@@ -180,8 +180,9 @@ function stats(run) {
   s.laeq = 10 * Math.log10(mean);
   s.max = Math.max(...valid);
   s.top = valid.filter(l => l >= run.top).length;
-  // the dose counts measured time only: a gap (a settings window, a stretch stopped, a low cell) adds
-  // nothing, as in the chart's dose line and, since f6ab6fc, the fob's own dose
+  // the dose counts valid samples only: a gap (a settings window, a stretch stopped) adds nothing, as in
+  // the chart's dose line. The fob (f6ab6fc) also counts a measured but invalid period as time; the tag
+  // writes both as code 0, so the two differ when a run has invalid periods (rare)
   const t = valid.length * run.period;
   s.dose = 100 * 10 ** ((s.laeq - CRIT) / 10) * t / DAY_S;
   s.plug = 100 * 10 ** ((s.laeq - run.plug - CRIT) / 10) * t / DAY_S;
