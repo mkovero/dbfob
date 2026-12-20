@@ -2079,7 +2079,7 @@ static void cfg_window(void)
 // ---- hunter mode: ultrasound on the bar ------------------------------------------------------
 // Click, then press and hold 2 s: the bar shows how much sound there is at 22-62 kHz, above
 // hearing (docs/ultrasound-hunter.md), to walk round and find what is loud for a cat. Any press
-// ends it, or HUNT_MAX_MS. A dosimeter run is stopped first, as a long press would.
+// ends it, or HUNT_MAX_MS. A dosimeter run pauses meanwhile and goes on afterwards.
 // With the setting TAGCFG_M_HUNT_W (docs/nfc-config.md) it follows the meter's weighted level
 // instead (A or C as set), to find what is loud: the meter's capture at 1.5 MHz and 24 MHz, a
 // level every HUNT_W_BLOCK_MS from dsp_take_dbfs_q8, calibrated, on a fixed scale (50 to 100 dB)
@@ -2121,13 +2121,10 @@ static int32_t hunt_weighted_block(void)
 
 static void hunter(void)
 {
-	// Not during a run (2026-12-20): a sleepy double click held too long was this gesture, and it
-	// stopped the night's run. Two red blinks instead.
-	if (dose.state == DOSE_ON) {
-		for (int i = 0; i < 2; i++) { led_set(LED_R, DUTY_MIN * 4); Delay_Ms(150); led_set(LED_NONE, 0); Delay_Ms(150); }
-		printf("hunter refused: a run is going\n");
-		return;
-	}
+	// During a run (2026-12-20) the run pauses, as for the write window: the capture is already
+	// stopped for the button, and nap() starts it again afterwards; the hunter's time is a gap in
+	// the log (dose_period). It used to stop the run, which a sleepy double click held too long did.
+	if (dose.state == DOSE_ON) printf("hunter: the run pauses\n");
 	uint32_t duty = duty_for_light(light_mv());
 	for (int n = 1; n <= 4; n++) { leds_bar(n, duty); Delay_Ms(60); }   // acknowledge: a quick sweep up
 	leds_bar(0, 0);
