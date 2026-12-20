@@ -71,6 +71,11 @@
 #define DEBOUNCE_MS       20
 #define LONG_PRESS_MS     2000
 #define HELD_MAX_MS       5000           // a button still held after this (squeezed in a pocket): go back to Standby
+// With no run going, a long press acts when let go: before FRESH_PRESS_MS it carries a stopped run
+// on (or starts one), from FRESH_PRESS_MS to FRESH_MAX_MS it starts a new run from scratch, and a
+// press held past FRESH_MAX_MS (a pocket) does nothing.
+#define FRESH_PRESS_MS    5000
+#define FRESH_MAX_MS      8000
 
 // ---- dosimeter -------------------------------------------------------------------------------
 #define RELEASE_QUIET_MS  300            // after letting go of a long press, before the first dose sample
@@ -115,8 +120,9 @@ static tagcfg_t cfg = { .flags = TAGCFG_F_SET, .period10 = DOSE_PERIOD_S / 10, .
                         .plug_db = PLUG_DB, .modes = 0, .hunt_lo = TAGCFG_HUNT_LO, .hunt_hi = TAGCFG_HUNT_HI };
 static uint32_t period_s(void) { return cfg.period10 * 10UL; }
 static int32_t cal_q8(void) { return CAL_DB_Q8 + cfg.trim * 256 / 10; }
-// The meter's weighting: 0 A, 1 C (dsp_weight_c, taken by every dsp_reset). The settings cannot
-// change during a run, so a run keeps the one it started with.
+// The meter's weighting: 0 A, 1 C (dsp_weight_c, taken by every dsp_reset). A run keeps the one it
+// started with (run_wc, set for its capture by dose_capture); a change during a run applies to spot
+// checks and the hunter (owner, 2026-12-20).
 static int meter_weighting(void) { return cfg.modes & TAGCFG_M_C ? 1 : 0; }
 
 static volatile dsp_t dsp;
@@ -1340,7 +1346,8 @@ static void cfg_print(const char *what)
 // woke from Standby once a minute and sampled 1 s, which missed whatever fell between. A button
 // press pauses the capture while it is handled (the period's level is then over the rest of it).
 // A triple click shows the dose so far, a long press stops it, and it stops by itself after
-// DOSE_MAX_S, or with a weak cell.
+// DOSE_MAX_S, or with a weak cell. Since 2026-12-20 a stopped run is kept: a long press (let go
+// before 5 s) carries it on before its time limit, held 5 s starts a new one (dose_resume).
 // The dose is the NIOSH one: 85 dBA for 8 h = 100 %, 3 dB exchange, so
 // dose = (T / 8 h) * 10^((LAeq - 85) / 10).
 //
@@ -1350,14 +1357,20 @@ static void cfg_print(const char *what)
 // its result does: a click after it ended still shows the dose.
 // DOSE_DONE: ended by itself (auto-off, weak cell), result kept. DOSE_SEEN: the same, after a long
 // press has shown it once; only then does a long press start a new run (and wipe the tag's log).
-enum { DOSE_OFF = 0, DOSE_ON = 0xD05E, DOSE_DONE = 0xD0D0, DOSE_SEEN = 0xD05A };
+// DOSE_STOPPED (2026-12-20): stopped by a long press, result kept; a long press before the run's
+// time limit carries it on (dose_resume), the stopped time a gap of invalid samples in the log.
+enum { DOSE_OFF = 0, DOSE_ON = 0xD05E, DOSE_DONE = 0xD0D0, DOSE_SEEN = 0xD05A, DOSE_STOPPED = 0xD057 };
 static struct {
-	uint16_t state, samples, valid;
+	uint16_t state, samples, valid;                           // samples: the periods measured (gaps not counted)
 	uint64_t sum_ms;                                          // sum of the valid samples' mean squares
-	uint32_t stopped_s;                                       // elapsed time, once stopped
 	uint16_t next;                                            // the period ends at next * DOSE_PERIOD_S
-	uint16_t logged;                                          // samples in the tag + 1; 0 = no log (the tag did not answer)
+	uint16_t logged;                                          // digits in the tag + 1; 0 = no log (the tag did not answer)
 } dose;
+// The run's start on the RTC: 0 without the clock, the wall clock's count with it. A run never
+// passes through Standby (nap() measures instead); a stopped one keeps it in the backup registers.
+static uint32_t dose_t0;
+static uint8_t run_wc;                                        // the run's weighting, 0 A, 1 C
+static uint32_t dose_listen_el;                               // the run's time when the capture last started
 static uint32_t lsi_hz;                                       // printed
 
 #define SPIN(cond) for (uint32_t spin_ = 0; (cond) && spin_ < 400000; spin_++)   // a wait that ends
@@ -1373,10 +1386,10 @@ static void dose_save(void)
 	BKP->DATAR1 = dose.state; BKP->DATAR2 = dose.samples; BKP->DATAR3 = dose.valid;
 	BKP->DATAR4 = (uint16_t)dose.sum_ms; BKP->DATAR5 = (uint16_t)(dose.sum_ms >> 16);
 	BKP->DATAR6 = (uint16_t)(dose.sum_ms >> 32); BKP->DATAR7 = (uint16_t)(dose.sum_ms >> 48);
-	// registers 8 and 9: the log position while it runs, the elapsed time once stopped
-	if (dose.state == DOSE_ON) BKP->DATAR8 = dose.logged;
-	else { BKP->DATAR8 = (uint16_t)dose.stopped_s; BKP->DATAR9 = (uint16_t)(dose.stopped_s >> 16); }
-	BKP->DATAR10 = dose.next;
+	// While it runs: the log position and the next period. Once stopped: the start (to carry it on)
+	// and the log position; the next period follows from the log (dose_load).
+	if (dose.state == DOSE_ON) { BKP->DATAR8 = dose.logged; BKP->DATAR10 = dose.next; }
+	else { BKP->DATAR8 = (uint16_t)dose_t0; BKP->DATAR9 = (uint16_t)(dose_t0 >> 16); BKP->DATAR10 = dose.logged; }
 }
 
 static void lsi_on(void)
@@ -1477,19 +1490,21 @@ static void dose_load(void)
 	bkp_open();
 	if (RCC->BDCTLR & RCC_RTCEN) { lsi_on(); rtc_sync(); }
 	dose.state = BKP->DATAR1;
-	if (dose.state != DOSE_ON && dose.state != DOSE_DONE && dose.state != DOSE_SEEN) { dose.state = DOSE_OFF; return; }
+	if (dose.state != DOSE_ON && dose.state != DOSE_DONE && dose.state != DOSE_SEEN && dose.state != DOSE_STOPPED) { dose.state = DOSE_OFF; return; }
 	dose.samples = BKP->DATAR2; dose.valid = BKP->DATAR3;
 	dose.sum_ms = (uint64_t)BKP->DATAR4 | (uint64_t)BKP->DATAR5 << 16 | (uint64_t)BKP->DATAR6 << 32 |
 	              (uint64_t)BKP->DATAR7 << 48;
-	dose.next = BKP->DATAR10;
-	if (dose.state == DOSE_ON) dose.logged = BKP->DATAR8;
-	else dose.stopped_s = (uint32_t)BKP->DATAR8 | (uint32_t)BKP->DATAR9 << 16;
+	if (dose.state == DOSE_ON) { dose.logged = BKP->DATAR8; dose.next = BKP->DATAR10; }
+	else {
+		dose_t0 = (uint32_t)BKP->DATAR8 | (uint32_t)BKP->DATAR9 << 16;
+		dose.logged = BKP->DATAR10;
+		dose.next = 0;                                            // set by dose_resume, from the log
+	}
 }
 
-// The run's start on the RTC: 0 without the clock, the wall clock's count with it. Kept in RAM
-// only: a run never passes through Standby (nap() measures instead), and a reset ends it.
-static uint32_t dose_t0;
-static uint32_t dose_elapsed_s(void) { return dose.state == DOSE_ON ? rtc_cnt() - dose_t0 : dose.stopped_s; }
+// The time measured: whole periods, gaps left out. The auto-off counts from the start instead.
+static uint32_t dose_measured_s(void) { return dose.samples * period_s(); }
+static uint32_t dose_elapsed_s(void) { return dose.state == DOSE_ON ? rtc_cnt() - dose_t0 : dose_measured_s(); }
 static int dose_due(void) { return dose.state == DOSE_ON && rtc_cnt() - dose_t0 >= (uint32_t)dose.next * period_s(); }
 // Auto-off: the hours set, but never past a full tag (TAG_MAX_SAMPLES digits, less one group's
 // extras: 771 samples, 2.1 h at 10 s or 12.8 h at 60 s)
@@ -1506,7 +1521,7 @@ static int32_t dose_db_q8(void)
 {
 	if (!dose.valid) return INT32_MIN;
 	int32_t laeq = dsp_ms_dbfs_q8(dose.sum_ms / dose.valid) + cal_q8();
-	uint32_t t = dose_elapsed_s();
+	uint32_t t = dose_measured_s();                           // a stopped stretch is not exposure we know of
 	return laeq - 85 * 256 + dsp_db10_q8(t ? t : 1) - dsp_db10_q8(8 * 3600);
 }
 
@@ -1523,7 +1538,6 @@ static void dose_print(const char *what)
 // written by the callers that have the time for it (dose_log_end).
 static void dose_stop(int state)
 {
-	dose.stopped_s = rtc_cnt() - dose_t0;
 	dose.state = state;
 	dose_save();
 	rtc_stop();
@@ -1669,6 +1683,7 @@ static void dose_capture(int on)
 {
 	if (on) {
 		clk_half(1);
+		dsp_weight_c = run_wc;                                    // the run's own weighting
 		dsp_reset((dsp_t *)&dsp, SETTLE_MS * FS_OUT_HZ_X2 / 2000);   // filters settle after every (re)start
 #ifdef DSP_RATTLE
 		rattle_reset();
@@ -1680,6 +1695,7 @@ static void dose_capture(int on)
 		mic_stop();
 		per_take();
 		clk_half(0);
+		dsp_weight_c = meter_weighting();                         // spot checks and the hunter: the setting
 	}
 }
 
@@ -1715,12 +1731,15 @@ static void dose_period(void)
 	// Overloaded only if a real share of the period clipped. A key striking the case right at the
 	// mic clips for a few ms; with any clip counting, one knock marked the whole minute as 100+.
 	r.overload = per.n && per.clip_n >= per.n / DOSE_CLIP_SHARE;
+	// A gap: a period that ended before the capture started again, with nothing measured in it
+	// (the write window, or a stopped run carried on). Logged as invalid, not counted as measured.
+	int gap = !per.n && (uint32_t)dose.next * period_s() <= dose_listen_el;
 	r.invalid = !per.n || per.overruns || per.vdd_min < VDD_MIN_MV || (per.cell_min < CELL_MIN_MV && per.cell_min >= CELL_ABSENT_MV);
 #ifdef DOSE_MARK
 	if (dose_mark) { r.invalid = 1; dose_mark = 0; printf("dose_mark\n"); }
 #endif
 	int weak = per.cell_max && per.cell_max < CELL_LOCKOUT_MV && per.cell_max >= CELL_ABSENT_MV;
-	printf("dose_period");
+	printf(gap ? "dose_period gap" : "dose_period");
 	print_q8("dBA", r.dba);
 	printf(" n=%lu clip_n=%lu pcm_peak=%ld overruns=%lu cell=%lu..%lu vdd_min=%lu%s\n", (unsigned long)per.n, (unsigned long)per.clip_n, (long)per.pcm_peak,
 	       (unsigned long)per.overruns, (unsigned long)per.cell_min, (unsigned long)per.cell_max,
@@ -1752,7 +1771,7 @@ static void dose_period(void)
 		group_clear();
 	}
 	dose_log_sample(&r, extra);
-	dose.samples++;
+	if (!gap) dose.samples++;
 	if (!r.invalid) { dose.sum_ms += r.ms; dose.valid++; }
 	dose.next++;
 	dose_save();
@@ -1766,6 +1785,7 @@ static void dose_listen(void)
 {
 	const uint32_t tpm = FUNCONF_SYSTEM_CORE_CLOCK / 1000 / 2;   // SysTick ticks per ms at 12 MHz
 	dose_capture(1);
+	dose_listen_el = rtc_cnt() - dose_t0;
 	for (uint32_t k = 0; dose.state == DOSE_ON && !pressed(); k++) {
 		uint32_t w0 = ticks();
 		while (ticks() - w0 < 50 * tpm && !pressed()) {
@@ -1802,6 +1822,7 @@ static void dose_start(void)
 	printf("dose rtc ok=%d lsi_hz=%lu clock=%d t0=%lu\n", ok, (unsigned long)lsi_hz, clock, (unsigned long)dose_t0);
 	if (!ok) { rtc_stop(); dose.state = DOSE_OFF; show_invalid(DUTY_MAX); return; }
 	dose = (typeof(dose)){ .state = DOSE_ON, .next = 1 };
+	run_wc = meter_weighting();
 	printf("dose temp cal=%08lx now_c10=%ld\n", (unsigned long)*(const volatile uint32_t *)TS_BASE, (long)temp_c10());
 	per_clear(); group_clear();
 	dose.logged = dose_log_start() ? 1 : 0;
@@ -1815,6 +1836,58 @@ static void dose_start(void)
 	// then starts the capture.
 	wait_release();
 	Delay_Ms(RELEASE_QUIET_MS);
+}
+
+// A long press with no run going, the button still held at LONG_PRESS_MS: 0 let go before
+// FRESH_PRESS_MS (green while that holds), 1 let go between it and FRESH_MAX_MS (the whole bar:
+// a new run from scratch), -1 still held after that (a pocket: nothing).
+static int long_hold(void)
+{
+	uint32_t ms = LONG_PRESS_MS;
+	led_set(LED_G, DUTY_MIN * 4);
+	for (; pressed() && ms < FRESH_MAX_MS; ms += 10) {
+		if (ms == FRESH_PRESS_MS) leds_bar(4, DUTY_MIN * 4);
+		Delay_Ms(10);
+	}
+	leds_bar(0, 0);
+	return pressed() ? -1 : ms >= FRESH_PRESS_MS;
+}
+
+// A stopped run carried on (2026-12-20): only with the clock set (the stop and the start measured
+// on it) and before the run's time limit, and only if the tag still holds that run, with the same
+// period. The periods while it was stopped are logged as a gap. 0: start a new run instead.
+static int dose_resume(void)
+{
+	if (dose.state != DOSE_STOPPED || dose_t0 < TAGCFG_TIME_MIN || !clock_set() || !dose.logged) return 0;
+	uint32_t now = rtc_cnt();
+	if (now - dose_t0 >= dose_max_s()) { printf("dose: past the run's time limit, a new run\n"); return 0; }
+	tag_power(1);
+	int held = tag_holds_tidy(), same = held == 'J';
+	uint8_t c;
+	same &= tag_get(TAG_HDR + 1, &c) && c == b64[cfg.period10];
+	for (int i = 0; i < TAG_START_N && same; i++)
+		same &= tag_get(TAG_START + i, &c) && c == b64[dose_t0 / 60 >> 6 * (TAG_START_N - 1 - i) & 63];
+	tag_power(0);
+	if (!same) { printf("dose: the tag holds another run (or another period), a new run\n"); return 0; }
+	leds_bar(4, DUTY_MIN * 4);
+	if (!rtc_start(rtc_cnt())) { leds_bar(0, 0); return 0; }  // the LSI timed again; the clock keeps its count
+	dose.state = DOSE_ON;
+	dose.next = dose_logged_samples() + 1;
+	run_wc = TAG_W_RUN();
+	tag_start_min = dose_t0 / 60;
+	per_clear(); group_clear();
+	uint8_t e = b64[END_RUNNING];
+	tag_power(1);
+	if (!tag_put(TAG_HDR + 2, &e, 1)) printf("tag: marking the run as running failed\n");
+	tag_power(0);
+	dose_save();
+	// acknowledge: a sweep up, unlike a new run's two blinks of the whole bar
+	for (int n = 1; n <= 4; n++) { leds_bar(n, DUTY_MIN * 4); Delay_Ms(120); }
+	leds_bar(0, 0);
+	dose_print("resume");
+	wait_release();
+	Delay_Ms(RELEASE_QUIET_MS);
+	return 1;
 }
 
 // Dose as a fraction of the allowance, in permille (capped at 1000), from dose_db_q8
@@ -1903,7 +1976,7 @@ static int cfg_from_tag(uint32_t t_gone)
 {
 	tagmsg_t t;
 	if (!tag_read_msg()) { printf("cfg: tag read failed\n"); return -1; }
-	int whole = tagmsg_parse(cfg_msg, TAGMSG_MAX, TAG_URL, &t);
+	int whole = tagmsg_parse(cfg_msg, TAGMSG_MAX, TAG_URL, &t), start_moved = 0;
 	// The bytes as the phone left them, block by block up to the first all-zero one: what Chrome
 	// writes (docs/nfc-config.md, open item 2)
 	for (int b = 0; b < TAG_MSG_BLOCKS; b++) {
@@ -1925,6 +1998,10 @@ static int cfg_from_tag(uint32_t t_gone)
 		for (uint32_t i = 0; i < TAGCFG_LEN(p[0]); i++) printf(" %02x", p[i]);
 		printf(" %s\n", res ? "valid" : "REFUSED");
 		if (res && c.flags & TAGCFG_F_SET) {
+			if (dose.state == DOSE_ON && c.period10 != cfg.period10) {   // the log's layout: one period a run
+				printf("cfg: period kept during a run\n");
+				c.period10 = cfg.period10;
+			}
 			cfg.period10 = c.period10; cfg.max_h = c.max_h; cfg.trim = c.trim; cfg.plug_db = c.plug_db; cfg.modes = c.modes;
 			cfg.hunt_lo = c.hunt_lo; cfg.hunt_hi = c.hunt_hi;
 			cfg_apply();
@@ -1933,8 +2010,14 @@ static int cfg_from_tag(uint32_t t_gone)
 		}
 		if (res && c.flags & TAGCFG_F_TIME) {
 			uint32_t late = (ticks() - t_gone + FUNCONF_SYSTEM_CORE_CLOCK / 2) / FUNCONF_SYSTEM_CORE_CLOCK;
+			uint32_t before = rtc_cnt(), t1 = ticks();
 			int ok = rtc_start(c.time + late);
-			printf("cfg: clock ok=%d lsi_hz=%lu now=%lu\n", ok, (unsigned long)lsi_hz, (unsigned long)rtc_cnt());
+			// A run's start moves with the clock: a running one, or a stopped one that knew the time.
+			// A run started without the clock gets its start in wall time now.
+			uint32_t delta = rtc_cnt() - before - (ticks() - t1 + FUNCONF_SYSTEM_CORE_CLOCK / 2) / FUNCONF_SYSTEM_CORE_CLOCK;
+			if (ok && dose.state == DOSE_ON) { dose_t0 += delta; tag_start_min = dose_t0 / 60; start_moved = 1; }
+			else if (ok && dose.state == DOSE_STOPPED && dose_t0 >= TAGCFG_TIME_MIN) { dose_t0 += delta; dose_save(); }
+			printf("cfg: clock ok=%d lsi_hz=%lu now=%lu run_t0=%lu\n", ok, (unsigned long)lsi_hz, (unsigned long)rtc_cnt(), (unsigned long)dose_t0);
 			if (!ok) res = 0;
 		}
 	}
@@ -1943,13 +2026,25 @@ static int cfg_from_tag(uint32_t t_gone)
 		tag_w = TAG_W(meter_weighting(), meter_weighting());
 		if (!tag_empty(END_NONE)) printf("cfg: writing an empty message failed\n");
 		printf("cfg: no log of ours in the tag (or too long), an empty one written\n");
+		if (dose.state != DOSE_OFF) { dose.logged = 0; printf("cfg: the run goes on without its log\n"); }
+	} else if (SPOT_KEEPS(tag_holds())) {
+		// The earplugs as now set, for the page; a run's start if the clock just gave it one
+		uint8_t pl = b64[cfg.plug_db];
+		if (res > 0 && !tag_put(TAG_PLUG, &pl, 1)) printf("cfg: writing the earplugs failed\n");
+		if (start_moved) {
+			uint8_t sd[TAG_START_N];
+			for (int i = 0; i < TAG_START_N; i++) sd[i] = tag_head(TAG_START + i, 0, END_RUNNING);
+			if (!tag_put(TAG_START, sd, TAG_START_N)) printf("cfg: writing the run's start failed\n");
+		}
 	}
 	return res;
 }
 
 static void cfg_window(void)
 {
-	if (dose.state == DOSE_ON) { for (int i = 0; i < 2; i++) { led_set(LED_R, DUTY_MIN * 4); Delay_Ms(150); led_set(LED_NONE, 0); Delay_Ms(150); } return; }
+	// During a run (2026-12-20) the capture is already stopped for the button, and nap() starts it
+	// again afterwards: the window's time becomes a gap in the log (dose_period). The run's own tag
+	// writes wait meanwhile, so they cannot collide with the phone's.
 	uint32_t duty = duty_for_light(light_mv());
 	wait_release();
 	printf("cfg window open\n");
@@ -2026,10 +2121,12 @@ static int32_t hunt_weighted_block(void)
 
 static void hunter(void)
 {
+	// Not during a run (2026-12-20): a sleepy double click held too long was this gesture, and it
+	// stopped the night's run. Two red blinks instead.
 	if (dose.state == DOSE_ON) {
-		dose_log_end(END_STOPPED);
-		dose_stop(DOSE_OFF);
-		dose_print("stop (hunter)");
+		for (int i = 0; i < 2; i++) { led_set(LED_R, DUTY_MIN * 4); Delay_Ms(150); led_set(LED_NONE, 0); Delay_Ms(150); }
+		printf("hunter refused: a run is going\n");
+		return;
 	}
 	uint32_t duty = duty_for_light(light_mv());
 	for (int n = 1; n <= 4; n++) { leds_bar(n, duty); Delay_Ms(60); }   // acknowledge: a quick sweep up
@@ -2300,16 +2397,21 @@ int main(void)
 				// stop: the bar empties R -> G
 				for (int n = 4; n >= 0; n--) { leds_bar(n, DUTY_MIN * 4); Delay_Ms(250); }
 				dose_log_end(END_STOPPED);
-				dose_stop(DOSE_OFF);
+				dose_stop(DOSE_STOPPED);
 				dose_print("stop");
-			} else if (dose.state == DOSE_DONE) {
+				break;
+			}
+			int fresh = long_hold();
+			if (fresh < 0) { printf("long press held too long: nothing\n"); break; }
+			if (fresh) dose_start();                              // 5 s: a new run, whatever there was
+			else if (dose.state == DOSE_DONE) {
 				// A run that ended by itself: a long press "to see what it did" must not start a new
 				// one, which would wipe the night out of the tag. Show the dose; the next one starts.
 				dose_show();
 				dose.state = DOSE_SEEN;
 				dose_save();
 				dose_print("kept");
-			} else dose_start();
+			} else if (!dose_resume()) dose_start();
 			break;
 		}
 		wait_release();
