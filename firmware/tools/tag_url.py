@@ -24,7 +24,9 @@ The part after '#' (see docs/index.html, which draws it):
   and samples (and the raw level) on 1.5 dB steps: 36.5 + 1.5 n dB, 63 = 130 or more. Format I
   (2026-12-18) adds after the weighting the earplugs' allowance in dB as set on the fob. Format J
   (2026-12-19): as I, but the extras come after every 60 samples and are two, the cell and the
-  temperature (no raw level). Format B is C with the spot always old; format A, written
+  temperature (no raw level). Format K (2026-12-20): as J, with 5 kept spot checks of 8 digits
+  after the start, newest first: level (2 digits, as the spot's), time (4, minutes since
+  2026-01-01 UTC, '....' = unknown), temperature, weighting (0 A, 1 C); '........' = empty. Format B is C with the spot always old; format A, written
   before 2026-12-12, has no spot check.
 """
 import datetime, math, struct, sys
@@ -62,16 +64,16 @@ def main():
     if '#' in a:
         f = a.split('#', 1)[1]
         period = ABC.index(f[1]) * 10
-        head = 3 if f[0] == 'A' else 7 if f[0] == 'F' else 12 if f[0] == 'G' else 13 if f[0] == 'H' else 14 if f[0] in 'IJ' else 6
-        H = f[0] in 'HIJ'
-        plug = ABC.index(f[9]) if f[0] in 'IJ' and len(f) > 9 and f[9] in ABC else 12
+        head = 3 if f[0] == 'A' else 7 if f[0] == 'F' else 12 if f[0] == 'G' else 13 if f[0] == 'H' else 14 if f[0] in 'IJ' else 54 if f[0] == 'K' else 6
+        H = f[0] in 'HIJK'
+        plug = ABC.index(f[9]) if f[0] in 'IJK' and len(f) > 9 and f[9] in ABC else 12
         lvl = (lambda v: 130 if v == 63 else 36.5 + 1.5 * v) if H else (lambda v: 37 + v)
         top = 130 if H else 100
         sp = 1 if H else 0                          # the spot's extra level digit
-        w = ABC.index(f[7 + sp]) & 3 if f[0] in 'GHIJ' and len(f) > 7 + sp and f[7 + sp] in ABC else 0
+        w = ABC.index(f[7 + sp]) & 3 if f[0] in 'GHIJK' and len(f) > 7 + sp and f[7 + sp] in ABC else 0
         if f[0] != 'A' and all(c in ABC for c in f[3:6 + sp]):
             v, at = ABC.index(f[3]), ABC.index(f[4 + sp]) * 64 + ABC.index(f[5 + sp])
-            fresh = f[0] in 'CDEFGHIJ' and not at & 2048
+            fresh = f[0] in 'CDEFGHIJK' and not at & 2048
             at &= 2047
             u = f' dB{"AC"[(w & 1) ^ (w >> 1)]}'
             if H:
@@ -80,14 +82,28 @@ def main():
             else:
                 lv = 'invalid' if v == 0 else f'{37 + v}{"+" if v == 63 else ""}' + u
             when = 'not during this run' if at == 2047 else f'during the run, after {at} samples ({at * period / 3600:.2f} h)'
-            tv = ABC.index(f[6 + sp]) if f[0] in 'FGHIJ' and f[6 + sp] in ABC else 0
+            tv = ABC.index(f[6 + sp]) if f[0] in 'FGHIJK' and f[6 + sp] in ABC else 0
             print(f'last spot check: {lv}, {when}' + (f', {tv - 30} C' if tv else '') + (', under a minute old' if fresh else ''))
         elif f[0] != 'A':
             print('no spot check yet')
         unit = 'dBA'
-        if f[0] in 'GHIJ':
+        if f[0] == 'K':
+            for k in range(5):
+                e = f[14 + 8 * k:22 + 8 * k]
+                if len(e) < 8 or not all(c in ABC for c in e[:2]): continue
+                v = ABC.index(e[0]) * 64 + ABC.index(e[1])
+                lv = 'invalid' if v == 0 else 'overloaded (130+)' if v == 4095 else f'{v / 2:.1f}'
+                if all(c in ABC for c in e[2:6]):
+                    m = 0
+                    for c in e[2:6]: m = m * 64 + ABC.index(c)
+                    tm = f'{datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(minutes=m):%Y-%m-%d %H:%M} UTC'
+                else: tm = 'time unknown'
+                tk = ABC.index(e[6]) if e[6] in ABC else 0
+                wk = 'AC'[ABC.index(e[7]) & 1] if e[7] in ABC else 'A'
+                print(f'kept spot {k + 1}: {lv} dB{wk}, {tm}' + (f', {tk - 30} C' if tk else ''))
+        if f[0] in 'GHIJK':
             unit = 'dBC' if w & 1 else 'dBA'
-            st0 = 8 + sp + (f[0] in 'IJ')
+            st0 = 8 + sp + (f[0] in 'IJK')
             st = f[st0:st0 + 4]
             if all(c in ABC for c in st):
                 m = 0
@@ -99,11 +115,11 @@ def main():
         levels, extras = [], []                    # extras: (after sample, cell mV, temp C, raw dBA)
         body = f[head:]
         raw = f[0] in 'EFGHI'                           # a third extra: the level before the rattle filter
-        every = 60 if f[0] == 'J' else 10              # samples between the extras
+        every = 60 if f[0] in 'JK' else 10              # samples between the extras
         g = every + (3 if raw else 2)
         for i, c in enumerate(body):
             if c not in ABC: break                         # '.' = not written
-            if f[0] in 'DEFGHIJ' and i % g >= every:
+            if f[0] in 'DEFGHIJK' and i % g >= every:
                 if i % g == g - 1:
                     cv, tv = ABC.index(body[i - g + every + 1]), ABC.index(body[i - g + every + 2])
                     rv = ABC.index(c) if raw else 0

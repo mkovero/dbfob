@@ -742,6 +742,11 @@ static void spot_check(void)
 //             Format E (since 2026-12-15) adds a third: the level of those periods before the
 //             key-rattle filter (../src/rattle.c), coded as a sample (their mean, over the valid
 //             ones; 63 if any overloaded). Without the filter (RATTLE=0) it is the level itself.
+//   K         (since 2026-12-20) after the start, 5 kept spot checks of 8 digits, newest first:
+//             the level in two digits (as the spot's), the time in 4 (minutes since 2026-01-01 UTC,
+//             '....' without the clock), the temperature (as the spot's) and the weighting (0 A,
+//             1 C); '........' = an empty slot. A single click within SPOT_FRESH_MS of a spot
+//             check keeps it; a sixth pushes out the oldest. Kept across runs. 732 samples.
 //   J         (since 2026-12-19) the extras only after every 60 samples (an hour at 60 s), and two
 //             of them: the cell and the temperature, over those 60 periods. The raw level is
 //             gone (the rattle filter stays off, so it was the samples' own mean). A run holds
@@ -771,7 +776,11 @@ _Static_assert(TAG_CFG_BLOCK == TAG_END_BLOCK - 1, "the settings take the last u
 #define TAG_PLUG          (TAG_WEIGHT + 1)                  // the earplugs' allowance in dB, as set (format I)
 #define TAG_START         (TAG_PLUG + 1)                    // message offset of the run's start
 #define TAG_START_N       4                                 // the run's start, minutes since 2026-01-01 UTC
-#define TAG_HEAD_N        (3 + TAG_SPOT_N + 2 + TAG_START_N)  // digits before the first sample
+#define TAG_KEPT          (TAG_START + TAG_START_N)         // message offset of the kept spot checks
+#define TAG_KEPT_EACH     8
+#define TAG_KEPT_N        (5 * TAG_KEPT_EACH)
+#define TAG_HEAD_N        (3 + TAG_SPOT_N + 2 + TAG_START_N + TAG_KEPT_N)  // digits before the first sample
+#define TAG_FORMAT        'K'
 #define TAG_FIRST         (TAG_HDR + TAG_HEAD_N)            // message offset of the first sample
 // The message, with its 12 + TAG_HEAD_N fixed bytes and its terminator, has to fit in TAGMSG_MAX
 // with TAG_CFG_ROOM to spare. Digits, counting the groups' extra ones (799 in format J).
@@ -803,6 +812,8 @@ static uint8_t tag_spot[TAG_SPOT_N] = { '.', '.', '.', '.', '.' };   // what tag
 // 'D' = run C, spot A. With no run in the tag, bit 0 is the spot's. Kept in step with the tag
 // by tag_holds.
 static uint8_t tag_w;
+static uint8_t tag_kept[TAG_KEPT_N];                          // the kept spot checks, kept in step by tag_holds
+static uint8_t spot_cand[TAG_KEPT_EACH];                      // the last spot check, as a kept one would be
 #define TAG_W(run_c, spot_c) ((run_c) | ((run_c) != (spot_c)) << 1)
 #define TAG_W_RUN()          (tag_w & 1)
 // a base64url digit's value (the fob only writes valid ones)
@@ -921,12 +932,13 @@ static uint8_t tag_head(uint32_t at, uint32_t samples, int end)
 	case 11: return 0x04;
 	}
 	if (at < TAG_HDR) return TAG_URL[at - 12];
-	if (at == TAG_HDR) return 'J';
+	if (at == TAG_HDR) return TAG_FORMAT;
 	if (at == TAG_HDR + 1) return b64[cfg.period10];
 	if (at == TAG_HDR + 2) return b64[end];
 	if (at < TAG_WEIGHT) return tag_spot[at - TAG_SPOT];
 	if (at == TAG_WEIGHT) return b64[tag_w];
 	if (at == TAG_PLUG) return b64[cfg.plug_db];
+	if (at >= TAG_KEPT) return tag_kept[at - TAG_KEPT] ? tag_kept[at - TAG_KEPT] : '.';   // none read yet: empty
 	if (tag_start_min == START_NONE) return '.';
 	return b64[tag_start_min >> 6 * (TAG_START + TAG_START_N - 1 - at) & 63];
 }
@@ -967,8 +979,9 @@ static int tag_close(uint32_t samples, int end)
 	       tag_put(2, b, 2);                                  // the outer length last: the message is whole by then
 }
 
-#define SPOT_KEEPS(f)     ((f) == 'I' || (f) == 'J')   // the same head; the tag is rewritten whole at a run's start
-// Tag powered: the format letter of the run it holds ('J' this one, 'I' with groups of 10 and the
+#define SPOT_KEEPS(f)     ((f) >= 'I' && (f) <= 'K')  // the same head; the tag is rewritten whole at a run's start
+// Tag powered: the format letter of the run it holds ('K' this one, 'J' without the kept spot
+// checks, 'I' with groups of 10 and the
 // raw level, 'H' without the earplugs'
 // allowance, 'G' with the spot's level in
 // one digit and samples in 1 dB steps to 100, 'F' without the weighting and
@@ -976,15 +989,17 @@ static int tag_close(uint32_t samples, int end)
 // spot, 'A' without the spot), 0 if none. Its spot goes into tag_spot.
 static int tag_holds(void)
 {
-	uint8_t b[48];
-	for (int i = 0; i < 3; i++) if (!tag_read(1 + i, b + 16 * i)) return 0;
+	uint8_t b[80];
+	for (int i = 0; i < TAG_KEPT_N; i++) tag_kept[i] = '.';
+	for (int i = 0; i < 5; i++) if (!tag_read(1 + i, b + 16 * i)) return 0;
 	if (b[0] != 0x03 || b[1] != 0xFF || b[4] != 0xC1) return 0;
 	uint8_t f = b[TAG_HDR];
+	for (int i = 0; i < TAG_KEPT_N; i++) tag_kept[i] = f == 'K' ? b[TAG_KEPT + i] : '.';   // older formats: none
 	if (SPOT_KEEPS(f)) for (int i = 0; i < TAG_SPOT_N; i++) tag_spot[i] = b[TAG_SPOT + i];
 	tag_w = SPOT_KEEPS(f) ? ABC_VAL(b[TAG_WEIGHT]) & 3 : 0;     // older formats: dropped at the next run
-	return f >= 'A' && f <= 'J' ? f : 0;
+	return f >= 'A' && f <= 'K' ? f : 0;
 }
-_Static_assert(TAG_WEIGHT < 48, "the format, the spot and the weighting are in blocks 1-3");
+_Static_assert(TAG_KEPT + TAG_KEPT_N <= 80, "the head is in blocks 1-5");
 
 // At power-on no run goes on (a run does not survive a reset), so a log still marked running was
 // cut off: the cell taken out, or the bench supply switched off (board 1, 2026-12-13). Marked as
@@ -1507,9 +1522,9 @@ static uint32_t dose_measured_s(void) { return dose.samples * period_s(); }
 static uint32_t dose_elapsed_s(void) { return dose.state == DOSE_ON ? rtc_cnt() - dose_t0 : dose_measured_s(); }
 static int dose_due(void) { return dose.state == DOSE_ON && rtc_cnt() - dose_t0 >= (uint32_t)dose.next * period_s(); }
 // Auto-off: the hours set, but never past a full tag (TAG_MAX_SAMPLES digits, less one group's
-// extras: 771 samples, 2.1 h at 10 s or 12.8 h at 60 s)
+// extras: 732 samples, 2.0 h at 10 s or 12.2 h at 60 s)
 #define TAG_RUN_SAMPLES   ((TAG_MAX_SAMPLES - TAG_EXTRA) * TAG_LEN_EVERY / TAG_GROUP)
-_Static_assert(TAG_RUN_SAMPLES == 771, "the page's MAX_SAMPLES (docs/index.html) must match");
+_Static_assert(TAG_RUN_SAMPLES == 732, "the page's MAX_SAMPLES (docs/index.html) must match");
 static uint32_t dose_max_s(void)
 {
 	uint32_t h = cfg.max_h * 3600UL, full = TAG_RUN_SAMPLES * period_s();
@@ -1634,6 +1649,11 @@ static void spot_log(const reading_t *r)
 	}
 	tag_power(0);
 	spot_fresh_ms = !old && ok ? SPOT_FRESH_MS : 0;
+	// What a single click within SPOT_FRESH_MS keeps (spot_keep)
+	uint32_t m = clock_set() ? rtc_cnt() / 60 : START_NONE;
+	spot_cand[0] = spot[0]; spot_cand[1] = spot[1];
+	for (int i = 0; i < 4; i++) spot_cand[2 + i] = m == START_NONE ? '.' : b64[m >> 6 * (3 - i) & 63];
+	spot_cand[6] = spot[4]; spot_cand[7] = b64[w];
 	printf("tag: spot %c%c%c%c%c %s\n", spot[0], spot[1], spot[2], spot[3], spot[4], old ? "not written (an older run is in the tag)" : ok ? "written" : "write failed");
 }
 
@@ -1649,6 +1669,24 @@ static void spot_age(void)
 		if (!tag_put(TAG_SPOT + TAG_SPOT_WHEN, &hi, 1)) printf("tag: marking the spot old failed\n");
 	}
 	tag_power(0);
+}
+
+// A single click within SPOT_FRESH_MS of a spot check (owner, 2026-12-20): keep it in the tag's
+// list of 5, newest first, the oldest pushed out. Green twice: kept; red twice: the tag holds an
+// older format's run (until the next run) or did not answer. Once per spot check.
+static void __attribute__((unused)) spot_keep(void)
+{
+	tag_power(1);
+	int ok = tag_holds() == TAG_FORMAT;
+	if (ok) {
+		for (int i = TAG_KEPT_N - 1; i >= TAG_KEPT_EACH; i--) tag_kept[i] = tag_kept[i - TAG_KEPT_EACH];
+		for (int i = 0; i < TAG_KEPT_EACH; i++) tag_kept[i] = spot_cand[i];
+		ok = tag_put(TAG_KEPT, tag_kept, TAG_KEPT_N);
+	}
+	tag_power(0);
+	spot_cand[0] = 0;                                         // kept once
+	printf("tag: spot kept %s\n", ok ? "ok" : "refused (older format in the tag, or no answer)");
+	for (int i = 0; i < 2; i++) { led_set(ok ? LED_G : LED_R, DUTY_MIN * 4); Delay_Ms(150); led_set(LED_NONE, 0); Delay_Ms(150); }
 }
 
 // ---- continuous capture during a run ----
@@ -1862,7 +1900,7 @@ static int dose_resume(void)
 	uint32_t now = rtc_cnt();
 	if (now - dose_t0 >= dose_max_s()) { printf("dose: past the run's time limit, a new run\n"); return 0; }
 	tag_power(1);
-	int held = tag_holds_tidy(), same = held == 'J';
+	int held = tag_holds_tidy(), same = held == TAG_FORMAT;
 	uint8_t c;
 	same &= tag_get(TAG_HDR + 1, &c) && c == b64[cfg.period10];
 	for (int i = 0; i < TAG_START_N && same; i++)
@@ -2382,6 +2420,9 @@ int main(void)
 		case EV_DOUBLE: spot_check(); break;
 #endif
 		case EV_TRIPLE: if (dose.state != DOSE_OFF) dose_show(); break;
+#ifndef DOSE_MARK
+		case EV_SINGLE: if (spot_fresh_ms && spot_cand[0]) spot_keep(); break;
+#endif
 #ifdef DOSE_MARK
 		case EV_SINGLE:
 			if (dose.state == DOSE_ON) { dose_mark = 1; led_set(LED_G, DUTY_MIN * 4); Delay_Ms(150); led_set(LED_NONE, 0); }
