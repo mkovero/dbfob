@@ -1387,6 +1387,7 @@ static uint32_t dose_t0;
 static uint8_t run_wc;                                        // the run's weighting, 0 A, 1 C
 static uint32_t dose_listen_el;                               // the run's time when the capture last started
 static uint32_t lsi_hz;                                       // printed
+static uint32_t rtc_stalls;                                   // the RTC found standing still in a run (dose_listen)
 
 #define SPIN(cond) for (uint32_t spin_ = 0; (cond) && spin_ < 400000; spin_++)   // a wait that ends
 
@@ -1542,8 +1543,8 @@ static int32_t dose_db_q8(void)
 
 static void dose_print(const char *what)
 {
-	printf("dose %s elapsed_s=%lu samples=%u valid=%u next=%u", what, (unsigned long)dose_elapsed_s(), dose.samples,
-	       dose.valid, dose.next);
+	printf("dose %s elapsed_s=%lu samples=%u valid=%u next=%u rtc_stalls=%lu", what, (unsigned long)dose_elapsed_s(), dose.samples,
+	       dose.valid, dose.next, (unsigned long)rtc_stalls);
 	print_q8("LAeq", dose.valid ? dsp_ms_dbfs_q8(dose.sum_ms / dose.valid) + cal_q8() : INT32_MIN);
 	print_q8("dose_dB", dose_db_q8());
 	printf("\n");
@@ -1819,33 +1820,58 @@ static void dose_period(void)
 
 // nap() during a run: capture until the button is pressed or the run ends. Also counts down a
 // fresh spot check (spot_fresh_ms), in steps of 50 ms.
+// The RTC is watched as well (2026-12-21): once the owner had a run that went on, the fob in
+// DOSE_ON and answering the button, but with no new samples in the tag until a stop and a new
+// start. That is what a stopped RTC does (dose_due never comes), and a new start is what times
+// the LSI again. Cause not found; rtc_start clears RTCEN when its timing fails, which during a
+// run (the clock set from the write window) would leave it so. So: a counter that has not moved
+// for RTC_STALL_S once-a-second looks is started again, from where it stood plus the time it
+// stood still; the periods it missed come as a gap. If it will not start, the run ends.
+#define RTC_STALL_S 4
 static void dose_listen(void)
 {
 	const uint32_t tpm = FUNCONF_SYSTEM_CORE_CLOCK / 1000 / 2;   // SysTick ticks per ms at 12 MHz
-	dose_capture(1);
-	dose_listen_el = rtc_cnt() - dose_t0;
-	for (uint32_t k = 0; dose.state == DOSE_ON && !pressed(); k++) {
-		uint32_t w0 = ticks();
-		while (ticks() - w0 < 50 * tpm && !pressed()) {
-			__WFI();                                              // the DMA interrupt comes every 0.17 ms
+	for (;;) {
+		uint32_t last = rtc_cnt(), still = 0;
+		dose_capture(1);
+		dose_listen_el = rtc_cnt() - dose_t0;
+		for (uint32_t k = 0; dose.state == DOSE_ON && !pressed() && still < RTC_STALL_S; k++) {
+			uint32_t w0 = ticks();
+			while (ticks() - w0 < 50 * tpm && !pressed()) {
+				__WFI();                                          // the DMA interrupt comes every 0.17 ms
 #ifdef DSP_RATTLE
-			uint32_t t0 = ticks();
-			if (rattle_poll()) rattle_ticks += ticks() - t0;
+				uint32_t t0 = ticks();
+				if (rattle_poll()) rattle_ticks += ticks() - t0;
 #endif
+			}
+			if (k % 20 == 0) {                                    // the supply and the RTC, once a second
+				supply_t v = supply_mv();
+				if (v.cell > per.cell_max) per.cell_max = v.cell;
+				if (v.cell < per.cell_min) per.cell_min = v.cell;
+				if (v.vdd < per.vdd_min) per.vdd_min = v.vdd;
+				if (v.cell >= CELL_ABSENT_MV) { per.g_cell += v.cell; per.g_cell_n++; }
+				int32_t t = temp_c10();
+				if (t != INT32_MIN) { per.g_temp += t; per.g_temp_n++; }
+				uint32_t now = rtc_cnt();
+				if (now != last) { last = now; still = 0; } else still++;
+			}
+			if (spot_fresh_ms) { if (spot_fresh_ms <= 50) spot_age(); else spot_fresh_ms -= 50; }
+			if (dose_due()) dose_period();
 		}
-		if (k % 20 == 0) {                                        // the supply, once a second
-			supply_t v = supply_mv();
-			if (v.cell > per.cell_max) per.cell_max = v.cell;
-			if (v.cell < per.cell_min) per.cell_min = v.cell;
-			if (v.vdd < per.vdd_min) per.vdd_min = v.vdd;
-			if (v.cell >= CELL_ABSENT_MV) { per.g_cell += v.cell; per.g_cell_n++; }
-			int32_t t = temp_c10();
-			if (t != INT32_MIN) { per.g_temp += t; per.g_temp_n++; }
+		dose_capture(0);                                          // rtc_start times on the full core clock
+		if (still < RTC_STALL_S || dose.state != DOSE_ON) return;
+		rtc_stalls++;
+		printf("dose rtc: stood still at %lu, BDCTLR=%lx RSTSCKR=%lx CTLRL=%x\n", (unsigned long)last,
+		       (unsigned long)RCC->BDCTLR, (unsigned long)RCC->RSTSCKR, RTC->CTLRL);
+		if (!rtc_start(last + still)) {
+			dose_log_end(END_LOST);
+			dose_stop(DOSE_DONE);                                 // a click still shows the dose so far
+			dose_print("rtc_lost");
+			return;
 		}
-		if (spot_fresh_ms) { if (spot_fresh_ms <= 50) spot_age(); else spot_fresh_ms -= 50; }
-		if (dose_due()) dose_period();
+		dose_print("rtc_restart");
+		if (pressed()) return;
 	}
-	dose_capture(0);
 }
 
 static void wait_release(void);
