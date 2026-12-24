@@ -274,7 +274,14 @@ To check on the first run (all marked `BRINGUP` in `b1/dbfob_b1.c`): which clock
 - **Key rattle filter (B1): off by default (2026-12-17).** Built, tested on the bench and in two commutes; the keys add about 1 dB to a commute and the pocket up to 5, so it stays out (`RATTLE=1` to try it).
 - Die temperature against a thermometer (one-point factory calibration, read 27–28 °C on a bench at room temperature; 12 °C in a backpack outdoors).
 - **Calibration with the mic foam fitted: matches the owner's meter (2026-12-18, owner's report).** Without the foam, board 3 read about 5 dB over the meter in the tape test (77 against 72 dBA slow). With foam over the tip it reads very close to the meter. No trim needed so far; the settings record's trim (±12.7 dB in 0.1 dB steps, `?dev`) is there if a fob needs it. Readings side by side at a few levels are still to be written down.
-- Boards #2 and 3 run 4a80fd0 (format K, 2026-12-20, before the RTC watch; kept spots, settings during a run, resume, hunter pauses: not yet tried on the bench). Board 1 has an older debug build (before format H).
+- Boards #2 and 3 run 4a80fd0 (format K, 2026-12-20). Main is 82bfd8f (the RTC watch, 2026-12-21), not yet on any board: the programmer laptop did not answer. Board 1 has an older debug build (before format H).
+- **To try on a board (2026-12-24), none of it seen working yet:**
+  - Kept spot checks: double click, then a single click within 60 s: green ×2 kept, red ×2 not; the page lists them, the oldest of 5 pushed out.
+  - Four clicks during a run: the run pauses, settings apply (period kept, A/C for spot checks only), the run goes on by itself with a gap.
+  - The hunter during a run: the run pauses and goes on with a gap.
+  - A stop, then a long press under 5 s: the same run goes on (a sweep up), the stopped time a gap. Held 5–8 s: a new run. Over 8 s: nothing.
+  - The RTC watch (82bfd8f): a run must never stand still again. A run that once wrote no samples until a stop and a new start (owner, 2026-12-21; board, build and what came before not known) is what it is for. `rtc_stalls` in `dose_print` says whether it ever fired.
+  - Still from before: a night run with the clock set (start time on the page, drift against the phone), the die temperature, readings side by side with the owner's meter.
 - Storing calibration constants in flash, instead of setting them at compile time.
 - Pocket (occlusion) detection.
 - A clip heuristic beyond the PCM-peak flag, which is not validated as a safeguard.
