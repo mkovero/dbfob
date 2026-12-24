@@ -1,6 +1,6 @@
 # Settings and the clock from the phone, over NFC
 
-**In progress since 2026-12-17** (parked 2026-12-13 to 12-17). The page side is in `docs/index.html`: it decodes format `G` and has the Fob settings panel, shown with `?dev` or for a fob that writes `G`. The firmware side is being written. This covers B1's firmware and the page; the hardware stays as it is.
+**Built; partly tried on a board** (started 2026-12-17; parked 2026-12-13 to 12-17). Set clock and Write settings work on board 1 (2026-12-18). Since then the tag format went from `G` to `K` (below), and the fob takes settings during a run, carries a stopped run on and keeps five spot checks (2026-12-20); boards 2 and 3 run that firmware (4a80fd0), not yet tried. The page (`docs/index.html`) reads `A`–`K` and shows the Fob settings panel with `?dev` or for a fob that writes `G` or later. This covers B1's firmware and the page; the hardware stays as it is.
 
 The fob sends data out already: the tag hands a phone `https://fob.mui.fi/#…` and the page draws the run. This sketch adds the other direction, kept small. The page writes one short record to the tag. The fob reads it when the phone has gone, applies it and flashes the LEDs. The record does two things:
 
@@ -153,3 +153,4 @@ Results from 2026-12-18 on board 1 with the Galaxy S22 (details in `firmware/REA
 4. The settings record end to end: **works.** Set clock lands within seconds; Write settings applied (period, A ↔ C) and shows green. The page holds NFC with a scan around the write, or Android opens the log in a new tab when the write is done. The red path (`?dev` "Write a bad record") **works**: refused, red twice, nothing changed. Restore the log leaves the window open with no LEDs. Still to see: a night run in format `G` with the clock set, and the clock against the phone after a night.
 5. The per-sample length update: built; a tap during a format `G` run dates it from the phone's clock.
 6. C weighting: built and host-checked; the page shows dB(C) without a dose. The weighted hunter: **to try** on the bench.
+7. Built 2026-12-20/21, **to try** (boards 2 and 3 on 4a80fd0; 82bfd8f, the RTC restart, is newer): four clicks and the hunter during a run (the run carries on, a gap in the log; the period greyed out on the page), a long press let go before 5 s carrying a stopped run on, keeping spot checks (format `K`, the page's list), a night in `J`/`K` (12.2 h at 60 s) with the clock set and the hourly cell and temperature.
