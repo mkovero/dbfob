@@ -1,0 +1,5 @@
+# Fragments behind docs/img/phone-*.png. Shot with headless Chromium, 390 px wide at 2x:
+#   chromium --headless --hide-scrollbars --force-device-scale-factor=2 --window-size=390,1700 --screenshot=out.png 'http://localhost:8765/index.html#...'
+# night: rev A's example night (firmware/b1/demo_run.h), first 8 h, re-encoded as format D; its cell and temperature are made up.
+night #DHC1lePPNLMLLLMMnzLXLLMLLLMLnzLLLOLLLNLMnzSLLLLLLLLXnzMLLLLMPMLMmzLLMLLLLLLLmzLMMLMMMLMMmzLLMMLLLLMLmzLLLLLLMMMLmzLLLLLLLLLMm1NLLMLMLLLLm1LLLLLLLLLLm1LLLLLLLSRTm1XVTUSSSTTTm1NRNTVSXWNNm1XXWXVXYWRRm1SUXXMZVRVUl1QTSYTPNRUWl1ZXZWNNNPNVl1YWNPTNRWVUl1RRTTTTRMPTl1XYVWMbPPZLl1XYZPPRXdddl1XXVXMXdRVRl1XUTTPUPRNMl1RUZZbbPZbPl1VXVXZXbPTbl1NcUPSLRSONl1QdbNTXTXZZl1MZcZYXUMNNk1TbVVdMOXdhkzffnkRgbPgfkzfbghRgPggfkzVYaXaXVZWfkzXwzlzawyP1kzZdbXXXZUYcgbXdYXXbRVVXgbXZeXUddhMYgbbbRVVbbNRVgbcOVRPQPNMNgbNNRMNPVTUVgbW
+spot #DHA3AFPPNLM

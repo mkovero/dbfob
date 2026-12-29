@@ -1,0 +1,4 @@
+Designator,Value,MPN,Footprint,Note
+BT1,AAA,MY-AAA-07,BatteryContacts_MYOUNG_MY-AAA-07_1xAAA,hand-fit on the back: 2x MYOUNG MY-AAA-07 (LCSC C6937109)
+"C1,C2",tune C0G,,C_0603_1608Metric,"not fitted: antenna trim, C0G, chosen on the bench,not fitted: second trim position"
+J1,HOST,,TestPads_1x06_P2.54mm_D1.2mm,"SMD pads for wires or pogo pins: 1 VCELL, 2 VCC, 3 SDA, 4 FD, 5 SCL, 6 GND"

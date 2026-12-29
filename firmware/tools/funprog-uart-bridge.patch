@@ -1,0 +1,58 @@
+diff --git a/ch32v003programmer/main/main.c b/ch32v003programmer/main/main.c
+index 20a456f..0bdcacd 100644
+--- a/ch32v003programmer/main/main.c
++++ b/ch32v003programmer/main/main.c
+@@ -6,6 +6,7 @@
+ //#include "spi_flash_mmap.h"
+ //#include "esp_efuse_table.h" // or "esp_efuse_custom_table.h"
+ //#include "esp_efuse.h"
++#include "driver/uart.h"
+ #include "tinyusb.h"
+ //#include "tusb_hid_gamepad.h"
+ #include "advanced_usb_control.h"
+@@ -235,6 +236,37 @@ volatile void * keep_symbols[] = { 0, uprintf, vTaskDelay, ulp_riscv_halt,
+ 
+ extern struct SandboxStruct sandbox_mode;
+ 
++// Local (dbfob): the target's UART TX is wired to GPIO7 (through 1 kOhm). Bridge it to UART0 TX,
++// the board's USB-UART (CP2102N on a Saola-1), so the target's serial output shows up on that
++// port. In at BRIDGE_IN_BAUD 8N1, out at BRIDGE_OUT_BAUD. The console shares UART0: its few
++// lines at boot go out among the bridged bytes.
++#define BRIDGE_RX_PIN   7
++#define BRIDGE_IN_BAUD  1500000
++#define BRIDGE_OUT_BAUD 3000000
++static void bridge_task(void *arg)
++{
++	static uint8_t buf[1024];
++	for (;;) {
++		int n = uart_read_bytes(UART_NUM_1, buf, sizeof buf, 1);
++		if (n > 0) uart_write_bytes(UART_NUM_0, buf, n);
++	}
++}
++static void bridge_start(void)
++{
++	uart_config_t c = {
++		.baud_rate = BRIDGE_IN_BAUD, .data_bits = UART_DATA_8_BITS, .parity = UART_PARITY_DISABLE,
++		.stop_bits = UART_STOP_BITS_1, .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_DEFAULT,
++	};
++	uart_driver_install(UART_NUM_1, 32768, 0, 0, NULL, 0);
++	uart_param_config(UART_NUM_1, &c);
++	uart_set_pin(UART_NUM_1, UART_PIN_NO_CHANGE, BRIDGE_RX_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
++	gpio_set_pull_mode(BRIDGE_RX_PIN, GPIO_PULLUP_ONLY);
++	c.baud_rate = BRIDGE_OUT_BAUD;
++	uart_driver_install(UART_NUM_0, 1024, 16384, 0, NULL, 0);
++	uart_param_config(UART_NUM_0, &c);
++	xTaskCreate(bridge_task, "bridge", 3072, NULL, 5, NULL);
++}
++
+ void app_main(void)
+ {
+ 	printf("Hello world! Keep table at %p\n", &keep_symbols );
+@@ -257,6 +289,7 @@ void app_main(void)
+ 	uprintf( "SETUP\n" );
+ 
+ 	sandbox_main();
++	bridge_start();
+ 
+ 	do
+ 	{
